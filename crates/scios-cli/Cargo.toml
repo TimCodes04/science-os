@@ -1,0 +1,18 @@
+[package]
+name = "scios-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless CLI binary (scios) for science-os"
+
+[[bin]]
+name = "scios"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+scios-core.workspace = true
+scios-proto.workspace = true
+scios-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true

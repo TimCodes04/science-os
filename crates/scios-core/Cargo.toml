@@ -1,0 +1,13 @@
+[package]
+name = "scios-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-I/O exploratory and Deutschian critical-rationalist epistemic kernel for science-os"
+
+[dependencies]
+blake3.workspace = true
+chrono.workspace = true
+fips204.workspace = true
+serde.workspace = true
+serde_json.workspace = true

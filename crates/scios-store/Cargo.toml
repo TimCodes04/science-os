@@ -1,0 +1,18 @@
+[package]
+name = "scios-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "BLAKE3 Merkle object store + SQLite WAL graph index for science-os"
+
+[dependencies]
+blake3.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+scios-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

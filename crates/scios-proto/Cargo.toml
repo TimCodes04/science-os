@@ -1,0 +1,16 @@
+[package]
+name = "scios-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless MCP stdio server and local Unix socket JSON-RPC 2.0 daemon for science-os"
+
+[dependencies]
+scios-core.workspace = true
+scios-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
