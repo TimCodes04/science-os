@@ -30,3 +30,7 @@ python3 examples/hubble/check.py
 ```
 
 This fetches the abstracts from arXiv and compares every title, quote and number. It proves that they were copied correctly, not that they were understood correctly.
+
+## Does it help readers?
+
+Nobody knows yet. [reader-test](reader-test/README.md) is an experiment to find out: the site against the abstracts of the same papers.

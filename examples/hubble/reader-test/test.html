@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Reader test</title>
+<style>
+  body { font: 17px/1.55 system-ui, sans-serif; max-width: 560px; margin: 0 auto; padding: 28px 22px; color: #171715; background: #f6f6f4; }
+  h1 { font-size: 25px; line-height: 1.25; margin: 0 0 12px; }
+  .question { font-size: 19px; font-weight: 600; line-height: 1.4; margin: 14px 0; }
+  .muted { color: #595955; font-size: 15px; }
+  fieldset { border: 0; padding: 0; margin: 18px 0; }
+  legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
+  label { display: flex; gap: 10px; align-items: baseline; padding: 9px 12px; margin: 6px 0; background: #fff; border: 1px solid #cfcfca; border-radius: 9px; cursor: pointer; }
+  label:has(:checked) { border-color: #171715; box-shadow: inset 0 0 0 1px #171715; }
+  input[type=text], textarea { font: inherit; width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #888; border-radius: 9px; background: #fff; }
+  button { font: 600 17px system-ui, sans-serif; padding: 12px 20px; border: 0; border-radius: 9px; background: #171715; color: #fff; cursor: pointer; }
+  button:disabled { opacity: 0.4; cursor: default; }
+  #clock { float: right; font-variant-numeric: tabular-nums; }
+  #clock.late { color: #a1281f; font-weight: 700; }
+  [role=alert] { color: #a1281f; }
+</style>
+<main id="main"></main>
+<script>
+  const main = document.getElementById('main');
+  const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
+  const send = async (path, body) => {
+    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const reply = await r.json();
+    if (!r.ok) throw new Error(reply.error || r.statusText);
+    return reply;
+  };
+  /** Shows a page and resolves with whatever `build` passes on. */
+  const page = (build) => new Promise((done) => { main.replaceChildren(...build(done)); scrollTo(0, 0); });
+  const choice = (name, title, options, onChange) => el('fieldset', {}, el('legend', { textContent: title }), ...options.map(([value, text]) =>
+    el('label', {}, el('input', { type: 'radio', name, value, onchange: () => onChange(value) }), el('span', { textContent: text }))));
+  const failed = (error) => main.append(el('p', { role: 'alert', textContent: `Something went wrong: ${error.message}. Please call the person running the test.` }));
+
+  let beside = null;
+  const openBeside = (url) => {
+    const half = Math.floor(screen.availWidth * 0.6);
+    // The same window each time, back at its start page.
+    beside = window.open(url, 'material', `popup,left=${screen.availWidth - half},top=0,width=${half},height=${screen.availHeight}`);
+    if (!beside) throw new Error('the browser blocked the second window. Allow pop-ups for this page');
+  };
+
+  const intro = () => page((done) => {
+    let knows = null;
+    const go = el('button', { textContent: 'I agree, start', disabled: true, onclick: () => done(knows) });
+    return [
+      el('h1', { textContent: 'Two ways to look things up' }),
+      el('p', { textContent: 'You will answer questions about how fast the universe expands, using two different tools. We want to know how the tools compare. We are not testing you, and you need no background in physics.' }),
+      el('p', { textContent: 'There are two parts, each with a practice question and five real ones. You have up to 4 minutes for each question. It takes about half an hour.' }),
+      el('p', { textContent: 'Use only the window that opens next to this one. Please don’t use other websites or an AI assistant.' }),
+      el('p', { className: 'muted', textContent: 'We store your answers, how long they took and your comments, under a number instead of your name. You can stop at any time by closing the window.' }),
+      choice('knows', 'How much do you know about the Hubble constant?', [[1, 'Never heard of it, or only the name'], [2, 'I know roughly what it is'], [3, 'I studied physics or astronomy'], [4, 'I work on it']], (v) => { knows = v; go.disabled = false; }),
+      go,
+    ];
+  });
+
+  const before = (part, n) => page((done) => [
+    el('h1', { textContent: `Part ${n} of 2` }),
+    el('p', { textContent: part.tool === 'site' ? 'In this part you use a website that collects what papers found.' : 'In this part you use a searchable list of paper summaries.' }),
+    el('p', { textContent: 'Start with a practice question. It doesn’t count, so use it to look around.' }),
+    el('button', { textContent: 'Next', onclick: () => done() }),
+  ]);
+
+  const ready = (part, i) => page((done) => [
+    el('h1', { textContent: part.questions[i].practice ? 'Practice question' : `Question ${i} of ${part.questions.length - 1}` }),
+    el('p', { textContent: 'The clock starts when you press the button. The other window goes back to its start page.' }),
+    el('button', { textContent: 'Show the question', onclick: () => { try { openBeside(part.url); done(); } catch (e) { failed(e); } } }),
+  ]);
+
+  const ask = (question, cap) => page((done) => {
+    const started = performance.now();
+    let answer, sure = null, memory = false, timer = null;
+    const clock = el('span', { id: 'clock' });
+    const finish = (timed_out) => {
+      clearInterval(timer);
+      done({ question: question.id, answer: timed_out ? null : answer, sure, from_memory: memory, timed_out, seconds: Math.min((performance.now() - started) / 1000, question.practice ? 1e5 : cap) });
+    };
+    const go = el('button', { textContent: 'Submit', disabled: true, onclick: () => finish(false) });
+    const check = () => { go.disabled = answer === undefined || (answer !== null && !sure); };
+    timer = setInterval(() => {
+      const left = cap - (performance.now() - started) / 1000;
+      if (question.practice) return;
+      clock.textContent = `${Math.floor(Math.max(0, left) / 60)}:${String(Math.floor(Math.max(0, left) % 60)).padStart(2, '0')}`;
+      clock.className = left < 30 ? 'late' : '';
+      if (left <= 0) finish(true);
+    }, 200);
+    const none = 'I couldn’t find it';
+    const input = question.options
+      ? choice('answer', 'Your answer', [...question.options.map((o) => [o.value, o.text]), [null, none]], (v) => { answer = v; check(); })
+      : el('fieldset', {}, el('legend', { textContent: 'Your answer' }),
+        el('input', { type: 'text', inputMode: 'decimal', ariaLabel: 'Your answer in km/s/Mpc', placeholder: 'Only the value, without the error', oninput: (e) => {
+          const n = Number(e.target.value.trim().replace(',', '.'));
+          answer = e.target.value.trim() && Number.isFinite(n) ? n : undefined;
+          main.querySelector('[name=none]').checked = false; check();
+        } }),
+        el('label', {}, el('input', { type: 'checkbox', name: 'none', onchange: (e) => { answer = e.target.checked ? null : undefined; if (e.target.checked) main.querySelector('[type=text]').value = ''; check(); } }), none));
+    return [
+      clock, el('p', { className: 'question', textContent: question.text }), input,
+      choice('sure', 'How sure are you?', [[3, 'Sure'], [2, 'Fairly sure'], [1, 'Guessing']], (v) => { sure = v; check(); }),
+      el('label', {}, el('input', { type: 'checkbox', onchange: (e) => { memory = e.target.checked; } }), 'I already knew this before looking'),
+      el('p', {}, go),
+    ];
+  });
+
+  const outro = () => page((done) => {
+    let preferred = null;
+    const comment = el('textarea', { rows: 4, ariaLabel: 'Comments' });
+    const go = el('button', { textContent: 'Finish', disabled: true, onclick: () => done({ preferred, comment: comment.value }) });
+    return [
+      el('h1', { textContent: 'Last page' }),
+      choice('preferred', 'Which one would you rather use for questions like these?', [['site', 'The website that collects findings'], ['abstracts', 'The list of paper summaries'], ['neither', 'No preference']], (v) => { preferred = v; go.disabled = false; }),
+      el('p', { textContent: 'What was confusing or annoying in either of them?' }), comment, el('p', {}, go),
+    ];
+  });
+
+  (async () => {
+    const run = await send('/start', { knows: await intro() });
+    for (const [n, part] of run.parts.entries()) {
+      await before(part, n + 1);
+      for (const [i, question] of part.questions.entries()) {
+        await ready(part, i);
+        await send('/answer', { person: run.person, ...await ask(question, run.cap) });
+      }
+    }
+    beside?.close();
+    await send('/end', { person: run.person, ...await outro() });
+    main.replaceChildren(el('h1', { textContent: 'Thank you!' }), el('p', { textContent: `You are number ${run.person}. You can call the person running the test.` }));
+  })().catch(failed);
+</script>
+</html>

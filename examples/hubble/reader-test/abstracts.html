@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Abstracts</title>
+<style>
+  body { font: 16px/1.55 system-ui, sans-serif; max-width: 760px; margin: 0 auto; padding: 20px; color: #171715; background: #fff; }
+  .search { position: sticky; top: 0; background: #fff; padding: 12px 0; border-bottom: 1px solid #ccc; }
+  input { font: inherit; width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #888; border-radius: 8px; }
+  #count { margin: 6px 0 0; font-size: 14px; color: #555; }
+  article { padding: 14px 0; border-bottom: 1px solid #e2e2e2; }
+  h2 { font-size: 17px; line-height: 1.35; margin: 0 0 2px; }
+  .by { font-size: 14px; color: #555; margin: 0 0 6px; }
+  p { margin: 0; }
+  mark { background: #ffe58a; color: inherit; }
+</style>
+<h1>136 papers on the Hubble constant</h1>
+<div class="search">
+  <input id="q" type="search" placeholder="Search titles, authors, years and abstracts" aria-label="Search" autocomplete="off">
+  <p id="count" role="status"></p>
+</div>
+<main id="list"></main>
+<script>
+  const list = document.getElementById('list'), q = document.getElementById('q'), count = document.getElementById('count');
+  const plain = (s) => s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  // Marks words without ever turning text into markup.
+  const fill = (el, text, words) => {
+    const pattern = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    for (const part of pattern ? text.split(new RegExp(`(${pattern})`, 'gi')) : [text]) {
+      if (words.includes(part.toLowerCase())) el.appendChild(document.createElement('mark')).textContent = part;
+      else el.append(part);
+    }
+    return el;
+  };
+  fetch('/abstracts.json').then((r) => r.json()).then((papers) => {
+    const text = papers.map((p) => plain([p.title, p.authors.join(' '), p.date.slice(0, 4), p.abstract].join(' ')));
+    const show = () => {
+      const typed = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+      const words = typed.map(plain);
+      const found = papers.filter((_, i) => words.every((w) => text[i].includes(w)));
+      count.textContent = `${found.length} of ${papers.length} papers, newest first`;
+      list.replaceChildren(...found.map((p) => {
+        const a = document.createElement('article');
+        fill(a.appendChild(document.createElement('h2')), p.title, typed);
+        const by = a.appendChild(document.createElement('p')); by.className = 'by';
+        fill(by, `${p.authors.join(', ')} · ${p.date.slice(0, 4)}`, typed);
+        fill(a.appendChild(document.createElement('p')), p.abstract, typed);
+        return a;
+      }));
+    };
+    q.addEventListener('input', show); show(); q.focus();
+  });
+</script>
+</html>
