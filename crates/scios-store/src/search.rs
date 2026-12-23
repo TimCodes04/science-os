@@ -231,7 +231,7 @@ impl ScienceStore {
     /// The nearest questions each unit bears on, following links upwards: a
     /// review to its claim, a claim to what it answers, a measurement to the
     /// question that asks for its quantity.
-    fn questions_of(&self, ids: &[String]) -> Result<BTreeMap<String, Vec<String>>> {
+    pub(crate) fn questions_of(&self, ids: &[String]) -> Result<BTreeMap<String, Vec<String>>> {
         let mut stmt = self.conn.prepare_cached(
             "WITH RECURSIVE up(seed, id, depth) AS (
                 SELECT value, value, 0 FROM json_each(?1)
@@ -429,7 +429,7 @@ impl ScienceStore {
         Ok(out)
     }
 
-    fn canonical_question(&self, id: &str) -> Result<String> {
+    pub(crate) fn canonical_question(&self, id: &str) -> Result<String> {
         let mut seen = BTreeSet::from([id.to_string()]);
         let mut current = id.to_string();
         while let Some(next) = self.merges(&current, "target_id")?.into_iter().next() {

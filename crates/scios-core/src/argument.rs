@@ -64,11 +64,13 @@ pub fn render_argument(argument: &Unit, units: &BTreeMap<String, Unit>, edges: &
             concerns.push(format!("[{}] \"{title}\" has an open challenge the argument doesn't mention: \"{name}\".", c.number));
         }
         if c.unit.kind == UnitKind::Explanation {
+            // Citing what speaks for it or against it is enough: an argument may
+            // name an explanation to reject it.
             let shown = edges
                 .iter()
-                .any(|e| e.kind == EdgeKind::Supports && e.target_id == c.unit.id && ids.contains(e.source_id.as_str()));
+                .any(|e| matches!(e.kind, EdgeKind::Supports | EdgeKind::Challenges) && e.target_id == c.unit.id && ids.contains(e.source_id.as_str()));
             if !shown {
-                concerns.push(format!("[{}] \"{title}\" is asserted without citing a finding that supports it.", c.number));
+                concerns.push(format!("[{}] \"{title}\" is cited without any finding for or against it.", c.number));
             }
         }
     }
@@ -86,14 +88,21 @@ pub fn render_argument(argument: &Unit, units: &BTreeMap<String, Unit>, edges: &
     }
 }
 
-/// `0.592169` with error `0.0011989` as `0.5922 ± 0.0012`: two digits of the
-/// error, and the value to the same place.
+/// Digits after the point, as written.
+fn decimals(n: f64) -> usize {
+    n.to_string().split_once('.').map_or(0, |(_, d)| d.len())
+}
+
+/// A number from a paper stays as published. Raw output is rounded to two
+/// digits of the error: `0.592169` and `0.0011989` become `0.5922 ± 0.0012`.
 fn format_with_errors(value: f64, errors: &[f64]) -> (String, Vec<String>) {
     let largest = errors.iter().copied().fold(0.0, f64::max);
     if largest <= 0.0 || !(1e-12..1e12).contains(&largest) || value.abs() >= 1e12 {
         return (value.to_string(), errors.iter().map(f64::to_string).collect());
     }
-    let places = (1 - largest.log10().floor() as i32).max(0) as usize;
+    let written = errors.iter().map(|e| decimals(*e)).max().unwrap_or(0).max(decimals(value));
+    let two_digits = 1 - largest.log10().floor() as i32;
+    let places = if written as i32 <= two_digits + 1 { written } else { two_digits.max(0) as usize };
     (format!("{value:.places$}"), errors.iter().map(|e| format!("{e:.places$}")).collect())
 }
 
@@ -320,6 +329,8 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(format_measurement(&m(0.5921697998, Some(0.0011989), None, "1")), "x = 0.5922 ± 0.0012");
+        assert_eq!(format_measurement(&m(67.3, Some(21.3), None, "km/s/Mpc")), "x = 67.3 ± 21.3 km/s/Mpc");
+        assert_eq!(format_measurement(&m(67.0, Some(4.0), None, "km/s/Mpc")), "x = 67 ± 4 km/s/Mpc");
         assert_eq!(format_measurement(&m(1234.5, Some(200.0), Some(15.0), "K")), "x = 1234 ± 200 ± 15 (syst.) K");
         assert_eq!(format_measurement(&m(2.5, None, None, "K")), "x = 2.5 K");
         let limit = Measurement { bound: Bound::UpperLimit, confidence: Some(0.95), ..m(2.0, None, None, "K") };

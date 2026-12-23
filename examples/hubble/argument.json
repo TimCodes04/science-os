@@ -1,0 +1,85 @@
+{
+ "author": "hubble-reader",
+ "author_kind": "agent",
+ "message": "What is left of the explanations of the Hubble tension",
+ "operations": [
+  {
+   "op": "add_unit",
+   "id": "what-is-left",
+   "kind": "argument",
+   "domain": "cosmology",
+   "tags": [
+    "cosmology"
+   ],
+   "title": "No single bad measurement explains the Hubble tension, and no new physics does so cleanly",
+   "body": "Based on the abstracts of the cited papers, not on their full text. It sorts the proposed explanations by what has been published against them.",
+   "sections": [
+    {
+     "heading": "The low value doesn’t depend on Planck",
+     "text": "Planck gives 67.4 ± 0.5. Dropping it changes little. ACT with WMAP gives 67.6 ± 1.1, the South Pole Telescope 66.66 ± 0.60, and galaxy surveys with light elements give 66.98 ± 1.18 without any microwave data. Another analysis of such surveys finds the same tension with SH0ES. So an error in Planck alone is an unlikely reason. All of these do assume the standard model.",
+     "cites": [
+      "planck-2018",
+      "act-2020",
+      "spt3g-2025",
+      "addison-2017",
+      "bao-bbn-tension",
+      "planck-error"
+     ]
+    },
+    {
+     "heading": "The high value doesn’t depend on Cepheids",
+     "text": "Cepheids give the most precise nearby value, 73.17 ± 0.86. Water masers use no ladder and give 73.9 ± 3.0. Surface brightness fluctuations use neither Cepheids nor supernovae and give 73.8 ± 0.7 ± 2.3. Each is too uncertain to settle the matter alone. The community’s combined value is 73.50 ± 0.81.",
+     "cites": [
+      "sh0es-2024",
+      "masers-2020",
+      "sbf-2025",
+      "h0dn-2025"
+     ]
+    },
+    {
+     "heading": "Two suspected errors have been tested",
+     "text": "Webb’s sharper images give the same Cepheid distances as Hubble, first in two galaxies and then in six, so crowding is an unlikely cause. The surroundings of supernovae do matter, but a sample of 273 puts the shift near 0.1 km/s/Mpc.",
+     "cites": [
+      "cepheid-crowding",
+      "webb-cepheids-2023",
+      "webb-cepheids-2024",
+      "supernova-environment",
+      "environment-jones"
+     ]
+    },
+    {
+     "heading": "One nearby result still disagrees",
+     "text": "Red giants measured by the CCHP give 70.39, between the two camps. Riess and colleagues reply that the choice of supernovae explains the difference. An algorithm applied to red giants gives 73.22 ± 2.06. A summary of the field up to 2019 found that any three independent nearby methods together disagree with the early universe. More galaxies observed with Webb can show who is right.",
+     "cites": [
+      "cchp-2024",
+      "critique-cchp-sample",
+      "cats-2023",
+      "any-three-methods",
+      "no-tension"
+     ]
+    },
+    {
+     "heading": "New physics doesn’t fit cleanly either",
+     "text": "A change shortly before the first atoms formed is the least unlikely kind. Its best-known form, early dark energy, is limited to less than 5.3% by galaxy clustering, about half of what it needs, though the Atacama telescope’s earlier data preferred 9%. It also predicts more clumping of matter than galaxy surveys see, and DESI finds a low value without the sound horizon it would change. One analysis finds that late changes can’t remove the disagreement, and supernovae speak against a large local void.",
+     "cites": [
+      "hunters-guide",
+      "early-dark-energy",
+      "ede-ivanov",
+      "ede-act",
+      "ede-hill",
+      "desi-no-ruler-2024",
+      "late-physics-excluded",
+      "void-supernovae"
+     ]
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "what-is-left",
+   "target_id": "hubble-tension",
+   "kind": "relates_to",
+   "rationale": "Goes through the proposed explanations"
+  }
+ ]
+}

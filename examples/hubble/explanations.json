@@ -1,0 +1,2407 @@
+{
+ "author": "hubble-reader",
+ "author_kind": "agent",
+ "message": "Proposed reasons for the Hubble tension, with evidence for and against",
+ "operations": [
+  {
+   "op": "add_unit",
+   "id": "early-dark-energy",
+   "kind": "explanation",
+   "domain": "cosmology",
+   "title": "Extra energy shortly before the first atoms formed made the early universe expand faster",
+   "body": "“Early dark energy” acts like a cosmological constant early on and then fades. It shrinks the distance scale printed on the microwave background, so the same data imply a faster expansion today. The conditions below are the transcriber’s, not the authors’.",
+   "tags": [
+    "early-dark-energy",
+    "early-universe",
+    "new-physics"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "1811.04083",
+     "title": "Early Dark Energy Can Resolve The Hubble Tension",
+     "url": "https://arxiv.org/abs/1811.04083",
+     "quote": "Early dark energy (EDE) that behaves like a cosmological constant at early times (redshifts $z\\gtrsim3000$) and then dilutes away like radiation or faster at later times can solve the Hubble tension."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Vivian Poulin",
+     "roles": []
+    },
+    {
+     "name": "Tristan L. Smith",
+     "roles": []
+    },
+    {
+     "name": "Tanvi Karwal",
+     "roles": []
+    },
+    {
+     "name": "Marc Kamionkowski",
+     "roles": []
+    }
+   ],
+   "forbids": [
+    "Data that leave no room for a sizeable share of early dark energy, without using a nearby measurement",
+    "Precise values near 67 from methods that avoid the sound horizon"
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "early-dark-energy",
+   "target_id": "hubble-tension",
+   "kind": "resolves",
+   "rationale": "A proposed reason for the disagreement"
+  },
+  {
+   "op": "add_unit",
+   "id": "early-recombination",
+   "kind": "explanation",
+   "domain": "cosmology",
+   "title": "The first atoms formed earlier than the standard model says",
+   "body": "The authors reach this with an electron mass that changes over time, in a universe with some curvature. They then get 72.3 +2.7 −2.8 without using any nearby measurement. The conditions below are the transcriber’s, not the authors’.",
+   "tags": [
+    "early-universe",
+    "new-physics"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2007.03381",
+     "title": "Early recombination as a solution to the $H_0$ tension",
+     "url": "https://arxiv.org/abs/2007.03381",
+     "quote": "We show that the $H_0$ tension can be resolved by making recombination earlier, keeping the fit to cosmic microwave background (CMB) data almost intact."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Toyokazu Sekiguchi",
+     "roles": []
+    },
+    {
+     "name": "Tomo Takahashi",
+     "roles": []
+    }
+   ],
+   "forbids": [
+    "Microwave background data that fix the time of recombination to the standard value"
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "early-recombination",
+   "target_id": "hubble-tension",
+   "kind": "resolves",
+   "rationale": "A proposed reason for the disagreement"
+  },
+  {
+   "op": "add_unit",
+   "id": "magnetic-fields",
+   "kind": "explanation",
+   "domain": "cosmology",
+   "title": "Primordial magnetic fields made matter clump, so the first atoms formed faster",
+   "body": "Clumps of ordinary matter recombine faster than smooth gas. The field strength needed would also explain the magnetic fields of galaxies. The conditions below are the transcriber’s, not the authors’.",
+   "tags": [
+    "early-universe",
+    "new-physics"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2004.09487",
+     "title": "Relieving the Hubble tension with primordial magnetic fields",
+     "url": "https://arxiv.org/abs/2004.09487",
+     "quote": "Here we show that accounting for the enhanced recombination rate due to additional small-scale inhomogeneities in the baryon density may solve both the $H_0$ and the $S_8-Ω_m$ tensions."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Karsten Jedamzik",
+     "roles": []
+    },
+    {
+     "name": "Levon Pogosian",
+     "roles": []
+    }
+   ],
+   "forbids": [
+    "Small-scale microwave background data that rule out the clumping this needs"
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "magnetic-fields",
+   "target_id": "hubble-tension",
+   "kind": "resolves",
+   "rationale": "A proposed reason for the disagreement"
+  },
+  {
+   "op": "add_unit",
+   "id": "interacting-neutrinos",
+   "kind": "explanation",
+   "domain": "cosmology",
+   "title": "Neutrinos interacted with each other and flowed freely only later",
+   "body": "Delaying the time when neutrinos stop interacting allows 72.3 ± 1.4 and lowers the predicted clumping of matter. The authors add that Bayesian comparisons still penalise the model. The conditions below are the transcriber’s, not the authors’.",
+   "tags": [
+    "early-universe",
+    "new-physics"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "1902.00534",
+     "title": "The Neutrino Puzzle: Anomalies, Interactions, and Cosmological Tensions",
+     "url": "https://arxiv.org/abs/1902.00534",
+     "quote": "We show here that delaying the onset of neutrino free-streaming until close to the epoch of matter-radiation equality can naturally accommodate a larger value for the Hubble constant $H_0=72.3 \\pm 1.4$ km/s/Mpc and a lower value of the matter fluctuations $σ_8=0.786\\pm 0.020$, while not degrading the fit to the cosmic microwave background (CMB) damping tail."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Christina D. Kreisch",
+     "roles": []
+    },
+    {
+     "name": "Francis-Yan Cyr-Racine",
+     "roles": []
+    },
+    {
+     "name": "Olivier Doré",
+     "roles": []
+    }
+   ],
+   "forbids": [
+    "Microwave background data in which neutrinos flow freely from early on",
+    "Laboratory limits that exclude an interaction of the strength needed"
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "interacting-neutrinos",
+   "target_id": "hubble-tension",
+   "kind": "resolves",
+   "rationale": "A proposed reason for the disagreement"
+  },
+  {
+   "op": "add_unit",
+   "id": "local-void",
+   "kind": "explanation",
+   "domain": "cosmology",
+   "title": "We live in a large underdense region, so nearby galaxies recede faster than average",
+   "body": "Galaxy counts suggest that matter is sparse out to about 300 Mpc. Matter outside would pull nearby galaxies away from us. The conditions below are the transcriber’s, not the authors’.",
+   "tags": [
+    "late-universe",
+    "local-structure"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "1304.2884",
+     "title": "Evidence for a ~300 Mpc Scale Under-density in the Local Galaxy Distribution",
+     "url": "https://arxiv.org/abs/1304.2884",
+     "quote": "An under-density of roughly this scale and amplitude would be sufficient to resolve the apparent tension between direct measurements of the Hubble constant and those inferred by Planck."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Ryan C. Keenan",
+     "roles": []
+    },
+    {
+     "name": "Amy J. Barger",
+     "roles": []
+    },
+    {
+     "name": "Lennox L. Cowie",
+     "roles": []
+    }
+   ],
+   "forbids": [
+    "Supernova distances that show no change in expansion rate at the edge of the region"
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "local-void",
+   "target_id": "hubble-tension",
+   "kind": "resolves",
+   "rationale": "A proposed reason for the disagreement"
+  },
+  {
+   "op": "add_unit",
+   "id": "late-physics",
+   "kind": "explanation",
+   "domain": "cosmology",
+   "title": "The expansion changed recently, in a way the standard model doesn’t include",
+   "body": "Many papers propose a change in dark energy or gravity at late times. The paper cited here doesn’t propose this. It describes the claim and argues against it.",
+   "tags": [
+    "late-universe",
+    "new-physics"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2103.08723",
+     "title": "To H0 or not to H0?",
+     "url": "https://arxiv.org/abs/2103.08723",
+     "quote": "It is argued that many of the claims in the literature favouring such solutions are caused by a misunderstanding of how distance ladder measurements actually work and, in particular, by the inappropriate use of a distance ladder H0 prior."
+    }
+   ],
+   "forbids": [
+    "Relative distances of supernovae and BAO that fix the recent expansion history to the standard one"
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "late-physics",
+   "target_id": "hubble-tension",
+   "kind": "resolves",
+   "rationale": "A proposed reason for the disagreement"
+  },
+  {
+   "op": "add_unit",
+   "id": "cepheid-crowding",
+   "kind": "explanation",
+   "domain": "cosmology",
+   "title": "Hubble’s images blend Cepheids with their neighbours and make them look too bright",
+   "body": "If crowding were underestimated, distant Cepheids would seem closer and the expansion faster. The paper cited here doesn’t propose this. It tests it.",
+   "tags": [
+    "cepheids",
+    "distance-ladder",
+    "systematics"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2307.15806",
+     "title": "Crowded No More: The Accuracy of the Hubble Constant Tested with High Resolution Observations of Cepheids by JWST",
+     "url": "https://arxiv.org/abs/2307.15806",
+     "quote": "High-resolution JWST observations can test confusion-limited HST observations for a photometric bias that could affect extragalactic Cepheids and the determination of the Hubble constant."
+    }
+   ],
+   "forbids": [
+    "Sharper images of the same Cepheids that give the same distances"
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "cepheid-crowding",
+   "target_id": "hubble-tension",
+   "kind": "resolves",
+   "rationale": "A proposed reason for the disagreement"
+  },
+  {
+   "op": "add_unit",
+   "id": "supernova-environment",
+   "kind": "explanation",
+   "domain": "cosmology",
+   "title": "Supernovae near Cepheids differ from the distant ones they are compared with",
+   "body": "Supernovae in star-forming surroundings are dimmer after standardisation. Cepheids are found in such surroundings, so the calibrating supernovae aren’t typical. Correcting for it lowers the 2011 value to 70.6 ± 2.6. The conditions below are the transcriber’s, not the authors’.",
+   "tags": [
+    "distance-ladder",
+    "supernovae",
+    "systematics"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "1412.6501",
+     "title": "Confirmation of a Star Formation Bias in Type Ia Supernova Distances and its Effect on Measurement of the Hubble Constant",
+     "url": "https://arxiv.org/abs/1412.6501",
+     "quote": "As a consequence, the $H_0$ measurement using SNe~Ia is currently overestimated."
+    }
+   ],
+   "credits": [
+    {
+     "name": "M. Rigault",
+     "roles": []
+    },
+    {
+     "name": "G. Aldering",
+     "roles": []
+    },
+    {
+     "name": "M. Kowalski",
+     "roles": []
+    },
+    {
+     "name": "Y. Copin",
+     "roles": []
+    },
+    {
+     "name": "P. Antilogus",
+     "roles": []
+    },
+    {
+     "name": "C. Aragon",
+     "roles": []
+    },
+    {
+     "name": "S. Bailey",
+     "roles": []
+    },
+    {
+     "name": "C. Baltay",
+     "roles": []
+    },
+    {
+     "name": "D. Baugh",
+     "roles": []
+    },
+    {
+     "name": "S. Bongard",
+     "roles": []
+    },
+    {
+     "name": "K. Boone",
+     "roles": []
+    },
+    {
+     "name": "C. Buton",
+     "roles": []
+    },
+    {
+     "name": "J. Chen",
+     "roles": []
+    },
+    {
+     "name": "N. Chotard",
+     "roles": []
+    },
+    {
+     "name": "H. K. Fakhouri",
+     "roles": []
+    },
+    {
+     "name": "U. Feindt",
+     "roles": []
+    },
+    {
+     "name": "P. Fagrelius",
+     "roles": []
+    },
+    {
+     "name": "M. Fleury",
+     "roles": []
+    },
+    {
+     "name": "D. Fouchez",
+     "roles": []
+    },
+    {
+     "name": "E. Gangler",
+     "roles": []
+    },
+    {
+     "name": "B. Hayden",
+     "roles": []
+    },
+    {
+     "name": "A. G. Kim",
+     "roles": []
+    },
+    {
+     "name": "P. -F. Leget",
+     "roles": []
+    },
+    {
+     "name": "S. Lombardo",
+     "roles": []
+    },
+    {
+     "name": "J. Nordin",
+     "roles": []
+    },
+    {
+     "name": "R. Pain",
+     "roles": []
+    },
+    {
+     "name": "E. Pecontal",
+     "roles": []
+    },
+    {
+     "name": "R. Pereira",
+     "roles": []
+    },
+    {
+     "name": "S. Perlmutter",
+     "roles": []
+    },
+    {
+     "name": "D. Rabinowitz",
+     "roles": []
+    },
+    {
+     "name": "K. Runge",
+     "roles": []
+    },
+    {
+     "name": "D. Rubin",
+     "roles": []
+    },
+    {
+     "name": "C. Saunders",
+     "roles": []
+    },
+    {
+     "name": "G. Smadja",
+     "roles": []
+    },
+    {
+     "name": "C. Sofiatti",
+     "roles": []
+    },
+    {
+     "name": "N. Suzuki",
+     "roles": []
+    },
+    {
+     "name": "C. Tao",
+     "roles": []
+    },
+    {
+     "name": "B. A. Weaver",
+     "roles": []
+    }
+   ],
+   "forbids": [
+    "A larger sample in which the difference between surroundings shifts the result by much less than the disagreement"
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "supernova-environment",
+   "target_id": "hubble-tension",
+   "kind": "resolves",
+   "rationale": "A proposed reason for the disagreement"
+  },
+  {
+   "op": "add_unit",
+   "id": "planck-error",
+   "kind": "explanation",
+   "domain": "cosmology",
+   "title": "The fine detail in Planck’s data is off, by chance or by an error",
+   "body": "Planck’s data at small angular scales prefer 64.1 ± 1.7, at large scales 69.7 ± 1.7. The authors suspect a statistical fluctuation or an unknown systematic error in the former. The conditions below are the transcriber’s, not the authors’.",
+   "tags": [
+    "cmb",
+    "early-universe",
+    "systematics"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "1511.00055",
+     "title": "Quantifying discordance in the 2015 Planck CMB spectrum",
+     "url": "https://arxiv.org/abs/1511.00055",
+     "quote": "We conclude that the parameters from the Planck high-multipole spectrum probably differ from the underlying values due to either an unlikely statistical fluctuation or unaccounted-for systematics persisting in the Planck data."
+    }
+   ],
+   "credits": [
+    {
+     "name": "G. E. Addison",
+     "roles": []
+    },
+    {
+     "name": "Y. Huang",
+     "roles": []
+    },
+    {
+     "name": "D. J. Watts",
+     "roles": []
+    },
+    {
+     "name": "C. L. Bennett",
+     "roles": []
+    },
+    {
+     "name": "M. Halpern",
+     "roles": []
+    },
+    {
+     "name": "G. Hinshaw",
+     "roles": []
+    },
+    {
+     "name": "J. L. Weiland",
+     "roles": []
+    }
+   ],
+   "forbids": [
+    "Low values of similar precision that use no Planck data"
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "planck-error",
+   "target_id": "hubble-tension",
+   "kind": "resolves",
+   "rationale": "A proposed reason for the disagreement"
+  },
+  {
+   "op": "add_unit",
+   "id": "no-tension",
+   "kind": "explanation",
+   "domain": "cosmology",
+   "title": "Nearby measurements are not yet good enough to demand anything new",
+   "body": "Red giants and carbon stars give values that fit the standard model. The disagreement then comes from errors in some of the distance indicators. The conditions below are the transcriber’s, not the authors’.",
+   "tags": [
+    "distance-ladder",
+    "systematics"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2408.06153",
+     "title": "Status Report on the Chicago-Carnegie Hubble Program (CCHP): Measurement of the Hubble Constant Using the Hubble and James Webb Space Telescopes",
+     "url": "https://arxiv.org/abs/2408.06153",
+     "quote": "Our results are consistent with the current standard LambdaCDM model, without the need for the inclusion of additional new physics."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Wendy L. Freedman",
+     "roles": []
+    },
+    {
+     "name": "Barry F. Madore",
+     "roles": []
+    },
+    {
+     "name": "In Sung Jang",
+     "roles": []
+    },
+    {
+     "name": "Taylor J. Hoyt",
+     "roles": []
+    },
+    {
+     "name": "Abigail J. Lee",
+     "roles": []
+    },
+    {
+     "name": "Kayla A. Owens",
+     "roles": []
+    }
+   ],
+   "forbids": [
+    "Several nearby methods that share neither stars nor supernovae and still agree on a value above 72"
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "no-tension",
+   "target_id": "hubble-tension",
+   "kind": "resolves",
+   "rationale": "A proposed reason for the disagreement"
+  },
+  {
+   "op": "add_unit",
+   "id": "void-density",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "Beyond redshift 0.07 galaxies give about 1.5 times more light per volume",
+   "body": "Combines several infrared and redshift surveys. If light traces matter, the local universe is underdense.",
+   "tags": [
+    "local-structure"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "1304.2884",
+     "title": "Evidence for a ~300 Mpc Scale Under-density in the Local Galaxy Distribution",
+     "url": "https://arxiv.org/abs/1304.2884",
+     "quote": "Beyond z ~ 0.07 we detect a rising luminosity density that reaches a value ~1.5 times higher than that measured locally at z>0.1."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Ryan C. Keenan",
+     "roles": []
+    },
+    {
+     "name": "Amy J. Barger",
+     "roles": []
+    },
+    {
+     "name": "Lennox L. Cowie",
+     "roles": []
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "void-density",
+   "target_id": "local-void",
+   "kind": "supports",
+   "rationale": "The underdensity the explanation needs"
+  },
+  {
+   "op": "add_unit",
+   "id": "kbc-void",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "The local underdensity is deep, and too deep for the standard model",
+   "body": "The authors find a 6.04σ conflict with standard structure formation and prefer a modified theory of gravity.",
+   "tags": [
+    "local-structure"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2009.11292",
+     "title": "The KBC void and Hubble tension contradict $Λ$CDM on a Gpc scale $-$ Milgromian dynamics as a possible solution",
+     "url": "https://arxiv.org/abs/2009.11292",
+     "quote": "The KBC void is a local underdensity with the observed relative density contrast $δ\\equiv 1 - ρ/ρ_{0} = 0.46 \\pm 0.06$ between 40 and 300 Mpc around the Local Group."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Moritz Haslbauer",
+     "roles": []
+    },
+    {
+     "name": "Indranil Banik",
+     "roles": []
+    },
+    {
+     "name": "Pavel Kroupa",
+     "roles": []
+    }
+   ],
+   "measurements": [
+    {
+     "metric": "density_deficit",
+     "subject": "KBC void, 40 to 300 Mpc",
+     "unit": "1",
+     "value": 0.46,
+     "uncertainty": 0.06
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "kbc-void",
+   "target_id": "local-void",
+   "kind": "supports",
+   "rationale": "A void this deep could account for the difference"
+  },
+  {
+   "op": "add_unit",
+   "id": "void-supernovae",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "Supernova distances show no sign of a large local void",
+   "body": "1295 supernovae rule out the large voids proposed from galaxy counts at 4 to 5σ. Local structure affects the Hubble constant by less than 1%.",
+   "tags": [
+    "local-structure",
+    "supernovae"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "1901.08681",
+     "title": "The Local Perspective on the Hubble Tension: Local Structure Does Not Impact Measurement of the Hubble Constant",
+     "url": "https://arxiv.org/abs/1901.08681",
+     "quote": "We conclude that the SN luminosity distance-redshift relation is inconsistent at the 4-5 sigma confidence level with large local underdensities (|delta| > 20%, where the density contrast delta = Delta rho /rho) proposed in some galaxy count studies, and find no evidence of a change in the Hubble constant corresponding to a void with a sharp edge in the redshift range 0.023<z<0.15."
+    }
+   ],
+   "credits": [
+    {
+     "name": "W. D'Arcy Kenworthy",
+     "roles": []
+    },
+    {
+     "name": "Dan Scolnic",
+     "roles": []
+    },
+    {
+     "name": "Adam Riess",
+     "roles": []
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "void-supernovae",
+   "target_id": "local-void",
+   "kind": "challenges",
+   "rationale": "The expansion rate doesn’t change at the edge of the proposed void"
+  },
+  {
+   "op": "add_unit",
+   "id": "webb-cepheids-2023",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "Webb sees the same Cepheid brightness as Hubble in two galaxies",
+   "body": "More than 330 Cepheids. Webb’s sharper images cut the scatter by a factor of 2.5, but the averages agree.",
+   "tags": [
+    "cepheids",
+    "jwst"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2307.15806",
+     "title": "Crowded No More: The Accuracy of the Hubble Constant Tested with High Resolution Observations of Cepheids by JWST",
+     "url": "https://arxiv.org/abs/2307.15806",
+     "quote": "The P-L relation intercepts are in very good agreement, with differences (JWST-HST) of 0.00+/-0.03 and 0.02+/-0.03 mag for NGC4258 and NGC5584, respectively."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Adam G. Riess",
+     "roles": []
+    },
+    {
+     "name": "Gagandeep S. Anand",
+     "roles": []
+    },
+    {
+     "name": "Wenlong Yuan",
+     "roles": []
+    },
+    {
+     "name": "Stefano Casertano",
+     "roles": []
+    },
+    {
+     "name": "Andrew Dolphin",
+     "roles": []
+    },
+    {
+     "name": "Lucas M. Macri",
+     "roles": []
+    },
+    {
+     "name": "Louise Breuval",
+     "roles": []
+    },
+    {
+     "name": "Dan Scolnic",
+     "roles": []
+    },
+    {
+     "name": "Marshall Perrin",
+     "roles": []
+    },
+    {
+     "name": "Richard I. Anderson",
+     "roles": []
+    }
+   ],
+   "measurements": [
+    {
+     "metric": "cepheid_brightness_difference_webb_hubble",
+     "subject": "NGC 5584",
+     "unit": "mag",
+     "value": 0.02,
+     "uncertainty": 0.03
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "webb-cepheids-2023",
+   "target_id": "cepheid-crowding",
+   "kind": "challenges",
+   "rationale": "Sharper images give the same brightness"
+  },
+  {
+   "op": "add_unit",
+   "id": "webb-cepheids-2024",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "Webb gives the same Cepheid distances as Hubble in six galaxies",
+   "body": "More than 1000 Cepheids. The authors reject crowding that grows with distance as the cause of the tension at 8.2σ.",
+   "tags": [
+    "cepheids",
+    "jwst"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2401.04773",
+     "title": "JWST Observations Reject Unrecognized Crowding of Cepheid Photometry as an Explanation for the Hubble Tension at 8 sigma Confidence",
+     "url": "https://arxiv.org/abs/2401.04773",
+     "quote": "We find no significant difference in the mean distance measurements determined from HST and JWST, with a formal difference of -0.01+/-0.03 mag."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Adam G. Riess",
+     "roles": []
+    },
+    {
+     "name": "Gagandeep S. Anand",
+     "roles": []
+    },
+    {
+     "name": "Wenlong Yuan",
+     "roles": []
+    },
+    {
+     "name": "Lucas M. Macri",
+     "roles": []
+    },
+    {
+     "name": "Stefano Casertano",
+     "roles": []
+    },
+    {
+     "name": "Andrew Dolphin",
+     "roles": []
+    },
+    {
+     "name": "Louise Breuval",
+     "roles": []
+    },
+    {
+     "name": "Dan Scolnic",
+     "roles": []
+    },
+    {
+     "name": "Marshall Perrin",
+     "roles": []
+    },
+    {
+     "name": "Richard I. Anderson",
+     "roles": []
+    }
+   ],
+   "measurements": [
+    {
+     "metric": "cepheid_distance_difference_webb_hubble",
+     "subject": "mean of supernova hosts",
+     "unit": "mag",
+     "value": -0.01,
+     "uncertainty": 0.03
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "webb-cepheids-2024",
+   "target_id": "cepheid-crowding",
+   "kind": "challenges",
+   "rationale": "Sharper images give the same distances"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "webb-cepheids-2024",
+   "target_id": "webb-cepheids-2023",
+   "kind": "relates_to",
+   "rationale": "The larger sample of the same test"
+  },
+  {
+   "op": "add_unit",
+   "id": "environment-jones",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "Correcting for supernova surroundings changes the Hubble constant by about 0.1",
+   "body": "273 nearby supernovae. The effect of local surroundings is real at about 3σ but far too small to explain the disagreement.",
+   "tags": [
+    "supernovae"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "1805.05911",
+     "title": "Should Type Ia Supernova Distances be Corrected for their Local Environments?",
+     "url": "https://arxiv.org/abs/1805.05911",
+     "quote": "Only the local mass step remains significant at $>2σ$ after global mass correction, and we conservatively estimate a systematic shift in H$_0$ measurements of -0.14 $\\textrm{km}\\,\\textrm{s}^{-1}\\textrm{Mpc}^{-1}$ with an additional uncertainty of 0.14 $\\textrm{km}\\,\\textrm{s}^{-1}\\textrm{Mpc}^{-1}$, $\\sim$10\\% of the present uncertainty."
+    }
+   ],
+   "credits": [
+    {
+     "name": "D. O. Jones",
+     "roles": []
+    },
+    {
+     "name": "A. G. Riess",
+     "roles": []
+    },
+    {
+     "name": "D. M. Scolnic",
+     "roles": []
+    },
+    {
+     "name": "Y. -C. Pan",
+     "roles": []
+    },
+    {
+     "name": "E. Johnson",
+     "roles": []
+    },
+    {
+     "name": "D. A. Coulter",
+     "roles": []
+    },
+    {
+     "name": "K. G. Dettman",
+     "roles": []
+    },
+    {
+     "name": "M. M. Foley",
+     "roles": []
+    },
+    {
+     "name": "R. J. Foley",
+     "roles": []
+    },
+    {
+     "name": "M. E. Huber",
+     "roles": []
+    },
+    {
+     "name": "S. W. Jha",
+     "roles": []
+    },
+    {
+     "name": "C. D. Kilpatrick",
+     "roles": []
+    },
+    {
+     "name": "R. P. Kirshner",
+     "roles": []
+    },
+    {
+     "name": "A. Rest",
+     "roles": []
+    },
+    {
+     "name": "A. S. B. Schultz",
+     "roles": []
+    },
+    {
+     "name": "M. R. Siebert",
+     "roles": []
+    }
+   ],
+   "measurements": [
+    {
+     "metric": "hubble_constant_shift_from_supernova_environment",
+     "subject": "universe",
+     "unit": "km/s/Mpc",
+     "value": -0.14,
+     "uncertainty": 0.14
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "environment-jones",
+   "target_id": "supernova-environment",
+   "kind": "challenges",
+   "rationale": "The correction is about 0.14 km/s/Mpc, not 3"
+  },
+  {
+   "op": "add_unit",
+   "id": "ede-hill",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "Early dark energy raises the clumping of matter, which galaxy surveys don’t see",
+   "body": "Planck alone shows no evidence for it. Adding data on large-scale structure weakens the case further.",
+   "tags": [
+    "early-dark-energy"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2003.07355",
+     "title": "Early Dark Energy Does Not Restore Cosmological Concordance",
+     "url": "https://arxiv.org/abs/2003.07355",
+     "quote": "We conclude that the EDE scenario is, at best, no more likely to be concordant with all current cosmological data sets than $Λ$CDM, and appears unlikely to resolve the $H_0$ tension."
+    }
+   ],
+   "credits": [
+    {
+     "name": "J. Colin Hill",
+     "roles": []
+    },
+    {
+     "name": "Evan McDonough",
+     "roles": []
+    },
+    {
+     "name": "Michael W. Toomey",
+     "roles": []
+    },
+    {
+     "name": "Stephon Alexander",
+     "roles": []
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "ede-hill",
+   "target_id": "early-dark-energy",
+   "kind": "challenges",
+   "rationale": "It fits the microwave background only by failing on large-scale structure"
+  },
+  {
+   "op": "add_unit",
+   "id": "ede-ivanov",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "Galaxy clustering leaves little room for early dark energy",
+   "body": "Adds the shape of galaxy clustering and other surveys to Planck. The authors conclude that current data preclude early dark energy as a resolution.",
+   "tags": [
+    "bao",
+    "early-dark-energy"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2006.11235",
+     "title": "Constraining Early Dark Energy with Large-Scale Structure",
+     "url": "https://arxiv.org/abs/2006.11235",
+     "quote": "Including further information from photometric LSS surveys,the constraints narrow by an additional $20\\%$, yielding $H_0 = 68.73^{+0.42}_{-0.69}$ km/s/Mpc ($68\\%$ CL) and $f_{\\rm EDE}<0.053$ ($95\\%$ CL)."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Mikhail M. Ivanov",
+     "roles": []
+    },
+    {
+     "name": "Evan McDonough",
+     "roles": []
+    },
+    {
+     "name": "J. Colin Hill",
+     "roles": []
+    },
+    {
+     "name": "Marko Simonović",
+     "roles": []
+    },
+    {
+     "name": "Michael W. Toomey",
+     "roles": []
+    },
+    {
+     "name": "Stephon Alexander",
+     "roles": []
+    },
+    {
+     "name": "Matias Zaldarriaga",
+     "roles": []
+    }
+   ],
+   "measurements": [
+    {
+     "metric": "early_dark_energy_fraction",
+     "subject": "universe",
+     "unit": "1",
+     "value": 0.053,
+     "bound": "upper_limit",
+     "confidence": 0.95
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "ede-ivanov",
+   "target_id": "early-dark-energy",
+   "kind": "challenges",
+   "rationale": "The limit lies below the 10% share the model needs"
+  },
+  {
+   "op": "add_unit",
+   "id": "ede-act",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "The Atacama telescope’s data prefer early dark energy",
+   "body": "From ACT with part of Planck. The full Planck data show no such preference, and the authors don’t know why the two differ.",
+   "tags": [
+    "cmb",
+    "early-dark-energy"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2109.04451",
+     "title": "The Atacama Cosmology Telescope: Constraints on Pre-Recombination Early Dark Energy",
+     "url": "https://arxiv.org/abs/2109.04451",
+     "quote": "We find that a combination of ACT, large-scale Planck TT (similar to WMAP), Planck CMB lensing, and BAO data prefers the existence of EDE at $>99.7$% CL: $f_{\\rm EDE} = 0.091^{+0.020}_{-0.036}$, with $H_0 = 70.9^{+1.0}_{-2.0}$ km/s/Mpc (both 68% CL)."
+    }
+   ],
+   "credits": [
+    {
+     "name": "J. Colin Hill",
+     "roles": []
+    },
+    {
+     "name": "Erminia Calabrese",
+     "roles": []
+    },
+    {
+     "name": "Simone Aiola",
+     "roles": []
+    },
+    {
+     "name": "Nicholas Battaglia",
+     "roles": []
+    },
+    {
+     "name": "Boris Bolliet",
+     "roles": []
+    },
+    {
+     "name": "Steve K. Choi",
+     "roles": []
+    },
+    {
+     "name": "Mark J. Devlin",
+     "roles": []
+    },
+    {
+     "name": "Adriaan J. Duivenvoorden",
+     "roles": []
+    },
+    {
+     "name": "Jo Dunkley",
+     "roles": []
+    },
+    {
+     "name": "Simone Ferraro",
+     "roles": []
+    },
+    {
+     "name": "Patricio A. Gallardo",
+     "roles": []
+    },
+    {
+     "name": "Vera Gluscevic",
+     "roles": []
+    },
+    {
+     "name": "Matthew Hasselfield",
+     "roles": []
+    },
+    {
+     "name": "Matt Hilton",
+     "roles": []
+    },
+    {
+     "name": "Adam D. Hincks",
+     "roles": []
+    },
+    {
+     "name": "Renee Hlozek",
+     "roles": []
+    },
+    {
+     "name": "Brian J. Koopman",
+     "roles": []
+    },
+    {
+     "name": "Arthur Kosowsky",
+     "roles": []
+    },
+    {
+     "name": "Adrien La Posta",
+     "roles": []
+    },
+    {
+     "name": "Thibaut Louis",
+     "roles": []
+    },
+    {
+     "name": "Mathew S. Madhavacheril",
+     "roles": []
+    },
+    {
+     "name": "Jeff McMahon",
+     "roles": []
+    },
+    {
+     "name": "Kavilan Moodley",
+     "roles": []
+    },
+    {
+     "name": "Sigurd Naess",
+     "roles": []
+    },
+    {
+     "name": "Umberto Natale",
+     "roles": []
+    },
+    {
+     "name": "Federico Nati",
+     "roles": []
+    },
+    {
+     "name": "Laura Newburgh",
+     "roles": []
+    },
+    {
+     "name": "Michael D. Niemack",
+     "roles": []
+    },
+    {
+     "name": "Lyman A. Page",
+     "roles": []
+    },
+    {
+     "name": "Bruce Partridge",
+     "roles": []
+    },
+    {
+     "name": "Frank J. Qu",
+     "roles": []
+    },
+    {
+     "name": "Maria Salatino",
+     "roles": []
+    },
+    {
+     "name": "Alessandro Schillaci",
+     "roles": []
+    },
+    {
+     "name": "Neelima Sehgal",
+     "roles": []
+    },
+    {
+     "name": "Blake D. Sherwin",
+     "roles": []
+    },
+    {
+     "name": "Cristobal Sifon",
+     "roles": []
+    },
+    {
+     "name": "David N. Spergel",
+     "roles": []
+    },
+    {
+     "name": "Suzanne T. Staggs",
+     "roles": []
+    },
+    {
+     "name": "Emilie R. Storer",
+     "roles": []
+    },
+    {
+     "name": "Alexander van Engelen",
+     "roles": []
+    },
+    {
+     "name": "Eve M. Vavagiakis",
+     "roles": []
+    },
+    {
+     "name": "Edward J. Wollack",
+     "roles": []
+    },
+    {
+     "name": "Zhilei Xu",
+     "roles": []
+    }
+   ],
+   "measurements": [
+    {
+     "metric": "early_dark_energy_fraction",
+     "subject": "universe",
+     "unit": "1",
+     "value": 0.091,
+     "uncertainty": 0.02,
+     "uncertainty_minus": 0.036
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "ede-act",
+   "target_id": "early-dark-energy",
+   "kind": "supports",
+   "rationale": "A share of about 9% at more than 99.7% confidence"
+  },
+  {
+   "op": "add_unit",
+   "id": "bao-bbn-tension",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "Galaxy surveys and light elements also disagree with SH0ES, without any microwave data",
+   "body": "Agrees closely with the value from the microwave background. Extra radiation in the early universe reduces the disagreement only from 3.2σ to 2.6σ.",
+   "tags": [
+    "bao",
+    "early-universe"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "1907.11594",
+     "title": "The BAO+BBN take on the Hubble tension",
+     "url": "https://arxiv.org/abs/1907.11594",
+     "quote": "Using state-of-the-art assumptions on BBN, we confirm that combined BAO, deuterium, and helium data are in tension with the SH0ES measurements under the $Λ$CDM assumption at the 3.2$σ$ level, while being in close agreement with the CMB value."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Nils Schöneberg",
+     "roles": []
+    },
+    {
+     "name": "Julien Lesgourgues",
+     "roles": []
+    },
+    {
+     "name": "Deanna C. Hooper",
+     "roles": []
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "bao-bbn-tension",
+   "target_id": "planck-error",
+   "kind": "challenges",
+   "rationale": "The low value doesn’t need Planck"
+  },
+  {
+   "op": "add_unit",
+   "id": "planck-split",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "Planck’s fine and coarse detail prefer different expansion rates",
+   "body": "Small scales give 64.1 ± 1.7 and large scales 69.7 ± 1.7. The South Pole Telescope disagrees with Planck at small scales.",
+   "tags": [
+    "cmb",
+    "early-universe"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "1511.00055",
+     "title": "Quantifying discordance in the 2015 Planck CMB spectrum",
+     "url": "https://arxiv.org/abs/1511.00055",
+     "quote": "The Hubble constant predicted by Planck from l>=1000, H_0=64.1+/-1.7 km/s/Mpc, disagrees with the most precise local distance ladder measurement of 73.0+/-2.4 km/s/Mpc at the 3.0 sigma level, while the Planck value from l<1000, 69.7+/-1.7 km/s/Mpc, is consistent within 1 sigma."
+    }
+   ],
+   "credits": [
+    {
+     "name": "G. E. Addison",
+     "roles": []
+    },
+    {
+     "name": "Y. Huang",
+     "roles": []
+    },
+    {
+     "name": "D. J. Watts",
+     "roles": []
+    },
+    {
+     "name": "C. L. Bennett",
+     "roles": []
+    },
+    {
+     "name": "M. Halpern",
+     "roles": []
+    },
+    {
+     "name": "G. Hinshaw",
+     "roles": []
+    },
+    {
+     "name": "J. L. Weiland",
+     "roles": []
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "planck-split",
+   "target_id": "planck-error",
+   "kind": "supports",
+   "rationale": "The low value comes from the small scales"
+  },
+  {
+   "op": "add_unit",
+   "id": "sound-horizon",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "If the model must change, the change belongs before the first atoms formed",
+   "body": "The ruler measured with supernovae and galaxies is shorter than the one the standard model predicts, at 2 to 3σ.",
+   "tags": [
+    "bao",
+    "early-universe"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "1811.00537",
+     "title": "Sounds Discordant: Classical Distance Ladder & $Λ$CDM -based Determinations of the Cosmological Sound Horizon",
+     "url": "https://arxiv.org/abs/1811.00537",
+     "quote": "If reconciliation requires a change to the cosmological model, we argue that change is likely to be important in the two decades of scale factor evolution prior to recombination."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Kevin Aylor",
+     "roles": []
+    },
+    {
+     "name": "Mackenzie Joy",
+     "roles": []
+    },
+    {
+     "name": "Lloyd Knox",
+     "roles": []
+    },
+    {
+     "name": "Marius Millea",
+     "roles": []
+    },
+    {
+     "name": "Srinivasan Raghunathan",
+     "roles": []
+    },
+    {
+     "name": "W. L. Kimmy Wu",
+     "roles": []
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "sound-horizon",
+   "target_id": "early-dark-energy",
+   "kind": "supports",
+   "rationale": "Points to the time when early dark energy would act"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "sound-horizon",
+   "target_id": "hubble-tension",
+   "kind": "relates_to",
+   "rationale": "Narrows down where a change could help"
+  },
+  {
+   "op": "add_unit",
+   "id": "hunters-guide",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "Of all changes to the model, a faster expansion just before the first atoms is the least unlikely",
+   "body": "The authors go through the possible kinds of change and find almost all of them unlikely to work.",
+   "tags": [
+    "early-universe"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "1908.03663",
+     "title": "The Hubble Hunter's Guide",
+     "url": "https://arxiv.org/abs/1908.03663",
+     "quote": "We single out the set of solutions that increase the expansion rate in the decade of scale factor expansion just prior to recombination as the least unlikely."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Lloyd Knox",
+     "roles": []
+    },
+    {
+     "name": "Marius Millea",
+     "roles": []
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "hunters-guide",
+   "target_id": "hubble-tension",
+   "kind": "relates_to",
+   "rationale": "Compares the kinds of explanation"
+  },
+  {
+   "op": "add_unit",
+   "id": "late-physics-excluded",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "Late changes to the expansion can’t remove the disagreement",
+   "body": "The author argues that papers favouring such solutions misuse the distance ladder result as a prior on today’s expansion rate.",
+   "tags": [
+    "late-universe"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2103.08723",
+     "title": "To H0 or not to H0?",
+     "url": "https://arxiv.org/abs/2103.08723",
+     "quote": "A dynamics-free inverse distance ladder shows that changes to late time physics are strongly constrained observationally and cannot resolve the discrepancy between the SH0ES data and the base LCDM cosmology inferred from Planck."
+    }
+   ],
+   "credits": [
+    {
+     "name": "George Efstathiou",
+     "roles": []
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "late-physics-excluded",
+   "target_id": "late-physics",
+   "kind": "challenges",
+   "rationale": "Supernovae and BAO already fix the late expansion"
+  },
+  {
+   "op": "add_unit",
+   "id": "spt-extended",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "Microwave and galaxy data together mildly prefer modified recombination",
+   "body": "The preference comes from a 2.8σ difference between the microwave background and DESI. Microwave data alone show no evidence beyond the standard model.",
+   "tags": [
+    "bao",
+    "cmb"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2506.20707",
+     "title": "SPT-3G D1: CMB temperature and polarization power spectra and cosmology from 2019 and 2020 observations of the SPT-3G Main field",
+     "url": "https://arxiv.org/abs/2506.20707",
+     "quote": "It also drives mild preferences for models that address the Hubble tension through modified recombination or variations in the electron mass in a non-flat universe."
+    }
+   ],
+   "credits": [
+    {
+     "name": "E. Camphuis",
+     "roles": []
+    },
+    {
+     "name": "W. Quan",
+     "roles": []
+    },
+    {
+     "name": "L. Balkenhol",
+     "roles": []
+    },
+    {
+     "name": "A. R. Khalife",
+     "roles": []
+    },
+    {
+     "name": "F. Ge",
+     "roles": []
+    },
+    {
+     "name": "F. Guidi",
+     "roles": []
+    },
+    {
+     "name": "N. Huang",
+     "roles": []
+    },
+    {
+     "name": "G. P. Lynch",
+     "roles": []
+    },
+    {
+     "name": "Y. Omori",
+     "roles": []
+    },
+    {
+     "name": "C. Trendafilova",
+     "roles": []
+    },
+    {
+     "name": "A. J. Anderson",
+     "roles": []
+    },
+    {
+     "name": "B. Ansarinejad",
+     "roles": []
+    },
+    {
+     "name": "M. Archipley",
+     "roles": []
+    },
+    {
+     "name": "P. S. Barry",
+     "roles": []
+    },
+    {
+     "name": "K. Benabed",
+     "roles": []
+    },
+    {
+     "name": "A. N. Bender",
+     "roles": []
+    },
+    {
+     "name": "B. A. Benson",
+     "roles": []
+    },
+    {
+     "name": "F. Bianchini",
+     "roles": []
+    },
+    {
+     "name": "L. E. Bleem",
+     "roles": []
+    },
+    {
+     "name": "F. R. Bouchet",
+     "roles": []
+    },
+    {
+     "name": "L. Bryant",
+     "roles": []
+    },
+    {
+     "name": "M. G. Campitiello",
+     "roles": []
+    },
+    {
+     "name": "J. E. Carlstrom",
+     "roles": []
+    },
+    {
+     "name": "C. L. Chang",
+     "roles": []
+    },
+    {
+     "name": "P. Chaubal",
+     "roles": []
+    },
+    {
+     "name": "P. M. Chichura",
+     "roles": []
+    },
+    {
+     "name": "A. Chokshi",
+     "roles": []
+    },
+    {
+     "name": "T. -L. Chou",
+     "roles": []
+    },
+    {
+     "name": "A. Coerver",
+     "roles": []
+    },
+    {
+     "name": "T. M. Crawford",
+     "roles": []
+    },
+    {
+     "name": "C. Daley",
+     "roles": []
+    },
+    {
+     "name": "T. de Haan",
+     "roles": []
+    },
+    {
+     "name": "K. R. Dibert",
+     "roles": []
+    },
+    {
+     "name": "M. A. Dobbs",
+     "roles": []
+    },
+    {
+     "name": "M. Doohan",
+     "roles": []
+    },
+    {
+     "name": "A. Doussot",
+     "roles": []
+    },
+    {
+     "name": "D. Dutcher",
+     "roles": []
+    },
+    {
+     "name": "W. Everett",
+     "roles": []
+    },
+    {
+     "name": "C. Feng",
+     "roles": []
+    },
+    {
+     "name": "K. R. Ferguson",
+     "roles": []
+    },
+    {
+     "name": "K. Fichman",
+     "roles": []
+    },
+    {
+     "name": "A. Foster",
+     "roles": []
+    },
+    {
+     "name": "S. Galli",
+     "roles": []
+    },
+    {
+     "name": "A. E. Gambrel",
+     "roles": []
+    },
+    {
+     "name": "R. W. Gardner",
+     "roles": []
+    },
+    {
+     "name": "N. Goeckner-Wald",
+     "roles": []
+    },
+    {
+     "name": "R. Gualtieri",
+     "roles": []
+    },
+    {
+     "name": "S. Guns",
+     "roles": []
+    },
+    {
+     "name": "N. W. Halverson",
+     "roles": []
+    },
+    {
+     "name": "E. Hivon",
+     "roles": []
+    },
+    {
+     "name": "G. P. Holder",
+     "roles": []
+    },
+    {
+     "name": "W. L. Holzapfel",
+     "roles": []
+    },
+    {
+     "name": "J. C. Hood",
+     "roles": []
+    },
+    {
+     "name": "A. Hryciuk",
+     "roles": []
+    },
+    {
+     "name": "F. Kéruzoré",
+     "roles": []
+    },
+    {
+     "name": "L. Knox",
+     "roles": []
+    },
+    {
+     "name": "M. Korman",
+     "roles": []
+    },
+    {
+     "name": "K. Kornoelje",
+     "roles": []
+    },
+    {
+     "name": "C. -L. Kuo",
+     "roles": []
+    },
+    {
+     "name": "K. Levy",
+     "roles": []
+    },
+    {
+     "name": "A. E. Lowitz",
+     "roles": []
+    },
+    {
+     "name": "C. Lu",
+     "roles": []
+    },
+    {
+     "name": "A. Maniyar",
+     "roles": []
+    },
+    {
+     "name": "E. S. Martsen",
+     "roles": []
+    },
+    {
+     "name": "F. Menanteau",
+     "roles": []
+    },
+    {
+     "name": "M. Millea",
+     "roles": []
+    },
+    {
+     "name": "J. Montgomery",
+     "roles": []
+    },
+    {
+     "name": "Y. Nakato",
+     "roles": []
+    },
+    {
+     "name": "T. Natoli",
+     "roles": []
+    },
+    {
+     "name": "G. I. Noble",
+     "roles": []
+    },
+    {
+     "name": "A. Ouellette",
+     "roles": []
+    },
+    {
+     "name": "Z. Pan",
+     "roles": []
+    },
+    {
+     "name": "P. Paschos",
+     "roles": []
+    },
+    {
+     "name": "K. A. Phadke",
+     "roles": []
+    },
+    {
+     "name": "A. W. Pollak",
+     "roles": []
+    },
+    {
+     "name": "K. Prabhu",
+     "roles": []
+    },
+    {
+     "name": "S. Raghunathan",
+     "roles": []
+    },
+    {
+     "name": "M. Rahimi",
+     "roles": []
+    },
+    {
+     "name": "A. Rahlin",
+     "roles": []
+    },
+    {
+     "name": "C. L. Reichardt",
+     "roles": []
+    },
+    {
+     "name": "M. Rouble",
+     "roles": []
+    },
+    {
+     "name": "J. E. Ruhl",
+     "roles": []
+    },
+    {
+     "name": "E. Schiappucci",
+     "roles": []
+    },
+    {
+     "name": "A. Simpson",
+     "roles": []
+    },
+    {
+     "name": "J. A. Sobrin",
+     "roles": []
+    },
+    {
+     "name": "A. A. Stark",
+     "roles": []
+    },
+    {
+     "name": "J. Stephen",
+     "roles": []
+    },
+    {
+     "name": "C. Tandoi",
+     "roles": []
+    },
+    {
+     "name": "B. Thorne",
+     "roles": []
+    },
+    {
+     "name": "C. Umilta",
+     "roles": []
+    },
+    {
+     "name": "J. D. Vieira",
+     "roles": []
+    },
+    {
+     "name": "A. Vitrier",
+     "roles": []
+    },
+    {
+     "name": "Y. Wan",
+     "roles": []
+    },
+    {
+     "name": "N. Whitehorn",
+     "roles": []
+    },
+    {
+     "name": "W. L. K. Wu",
+     "roles": []
+    },
+    {
+     "name": "M. R. Young",
+     "roles": []
+    },
+    {
+     "name": "J. A. Zebrowski",
+     "roles": []
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "spt-extended",
+   "target_id": "early-recombination",
+   "kind": "supports",
+   "rationale": "Names a varying electron mass in a curved universe"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "spt-extended",
+   "target_id": "magnetic-fields",
+   "kind": "supports",
+   "rationale": "Names modified recombination in general"
+  },
+  {
+   "op": "add_unit",
+   "id": "any-three-methods",
+   "kind": "finding",
+   "domain": "cosmology",
+   "title": "Any three independent nearby methods together disagree with the early universe",
+   "body": "The disagreement is between 4.0σ and 5.8σ whichever three are chosen.",
+   "tags": [
+    "late-universe"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "1907.10625",
+     "title": "Tensions between the Early and the Late Universe",
+     "url": "https://arxiv.org/abs/1907.10625",
+     "quote": "Here we present the summary plot of the meeting that shows combining any three independent approaches to measure H$_0$ in the late universe yields tension with the early Universe values between 4.0$σ$ and 5.8$σ$."
+    }
+   ],
+   "credits": [
+    {
+     "name": "L. Verde",
+     "roles": []
+    },
+    {
+     "name": "T. Treu",
+     "roles": []
+    },
+    {
+     "name": "A. G. Riess",
+     "roles": []
+    }
+   ]
+  },
+  {
+   "op": "add_edge",
+   "source_id": "any-three-methods",
+   "target_id": "no-tension",
+   "kind": "challenges",
+   "rationale": "No single method, team or source is responsible"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "rigault-2014",
+   "target_id": "supernova-environment",
+   "kind": "supports",
+   "rationale": "Correcting for the surroundings lowers the value"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "desi-no-ruler-2024",
+   "target_id": "early-dark-energy",
+   "kind": "challenges",
+   "rationale": "A low value without the sound horizon, which this explanation would change"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "act-2020",
+   "target_id": "planck-error",
+   "kind": "challenges",
+   "rationale": "A low value without Planck"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "addison-2017",
+   "target_id": "planck-error",
+   "kind": "challenges",
+   "rationale": "A low value without the microwave background"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "spt3g-2025",
+   "target_id": "planck-error",
+   "kind": "challenges",
+   "rationale": "A low value from another telescope, nearly as precise as Planck"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "cchp-2024",
+   "target_id": "no-tension",
+   "kind": "supports",
+   "rationale": "Red giants give a value between the two camps"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "jagb-lee-2024",
+   "target_id": "no-tension",
+   "kind": "supports",
+   "rationale": "Carbon stars give a low value"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "h0dn-2025",
+   "target_id": "no-tension",
+   "kind": "challenges",
+   "rationale": "All nearby indicators together disagree with the early universe"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "sbf-2025",
+   "target_id": "no-tension",
+   "kind": "challenges",
+   "rationale": "High value without Cepheids or supernovae"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "masers-2020",
+   "target_id": "no-tension",
+   "kind": "challenges",
+   "rationale": "High value without a distance ladder"
+  },
+  {
+   "op": "add_unit",
+   "id": "critique-cchp-dust",
+   "kind": "criticism",
+   "domain": "cosmology",
+   "title": "The 2019 red giant calibration corrects too much for dust",
+   "body": "Different sources of photometry for the two Magellanic Clouds lead to an extinction that is 0.06 mag too large.",
+   "tags": [
+    "distance-ladder"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "1908.00993",
+     "title": "Consistent Calibration of the Tip of the Red Giant Branch in the Large Magellanic Cloud on the Hubble Space Telescope Photometric System and a Re-determination of the Hubble Constant",
+     "url": "https://arxiv.org/abs/1908.00993",
+     "quote": "The difference in the TRGB calibration and the value of H_0 derived here and by Freedman et al. (2019) primarily results from their overestimate of the LMC extinction, caused by inconsistencies in their different sources of TRGB photometry for the Magellanic Clouds."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Wenlong Yuan",
+     "roles": []
+    },
+    {
+     "name": "Adam G. Riess",
+     "roles": []
+    },
+    {
+     "name": "Lucas M. Macri",
+     "roles": []
+    },
+    {
+     "name": "Stefano Casertano",
+     "roles": []
+    },
+    {
+     "name": "Dan Scolnic",
+     "roles": []
+    }
+   ],
+   "criticism_severity": "substantive"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "critique-cchp-dust",
+   "target_id": "cchp-2019",
+   "kind": "challenges",
+   "rationale": "The calibration overestimates the dust towards the Large Magellanic Cloud"
+  },
+  {
+   "op": "add_unit",
+   "id": "critique-yuan",
+   "kind": "criticism",
+   "domain": "cosmology",
+   "title": "The dust analysis by Yuan and colleagues is itself wrong",
+   "body": "It corrects for extinction but neglects reddening in one galaxy, and over-corrects for metallicity in another.",
+   "tags": [
+    "distance-ladder"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2002.01550",
+     "title": "Calibration of the Tip of the Red Giant Branch (TRGB)",
+     "url": "https://arxiv.org/abs/2002.01550",
+     "quote": "In the case of IC 1613, we show that their analysis contains an incorrect treatment of (over-correction for) metallicity."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Wendy L. Freedman",
+     "roles": []
+    },
+    {
+     "name": "Barry F. Madore",
+     "roles": []
+    },
+    {
+     "name": "Taylor Hoyt",
+     "roles": []
+    },
+    {
+     "name": "In Sung Jang",
+     "roles": []
+    },
+    {
+     "name": "Rachael Beaton",
+     "roles": []
+    },
+    {
+     "name": "Myung Gyoon Lee",
+     "roles": []
+    },
+    {
+     "name": "Andrew Monson",
+     "roles": []
+    },
+    {
+     "name": "Jill Neeley",
+     "roles": []
+    },
+    {
+     "name": "Jeffrey Rich",
+     "roles": []
+    }
+   ],
+   "criticism_severity": "substantive"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "critique-yuan",
+   "target_id": "critique-cchp-dust",
+   "kind": "challenges",
+   "rationale": "Finds the original calibration confirmed"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "critique-yuan",
+   "target_id": "yuan-2019",
+   "kind": "challenges",
+   "rationale": "The higher value rests on this analysis"
+  },
+  {
+   "op": "add_unit",
+   "id": "critique-cchp-sample",
+   "kind": "criticism",
+   "domain": "cosmology",
+   "title": "The low value from Webb comes from which supernovae were chosen",
+   "body": "The first Webb sample is small. Hubble Cepheids in the same galaxies would give a similarly low value.",
+   "tags": [
+    "distance-ladder"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2408.11770",
+     "title": "JWST Validates HST Distance Measurements: Selection of Supernova Subsample Explains Differences in JWST Estimates of Local H0",
+     "url": "https://arxiv.org/abs/2408.11770",
+     "quote": "We show that Delta(H0)~2.5 km/s/Mpc between the CCHP JWST program and the full HST sample is entirely consistent with differences in sample selection."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Adam G. Riess",
+     "roles": []
+    },
+    {
+     "name": "Dan Scolnic",
+     "roles": []
+    },
+    {
+     "name": "Gagandeep S. Anand",
+     "roles": []
+    },
+    {
+     "name": "Louise Breuval",
+     "roles": []
+    },
+    {
+     "name": "Stefano Casertano",
+     "roles": []
+    },
+    {
+     "name": "Lucas M. Macri",
+     "roles": []
+    },
+    {
+     "name": "Siyang Li",
+     "roles": []
+    },
+    {
+     "name": "Wenlong Yuan",
+     "roles": []
+    },
+    {
+     "name": "Caroline D. Huang",
+     "roles": []
+    },
+    {
+     "name": "Saurabh Jha",
+     "roles": []
+    },
+    {
+     "name": "Yukei S. Murakami",
+     "roles": []
+    },
+    {
+     "name": "Rachael Beaton",
+     "roles": []
+    },
+    {
+     "name": "Dillon Brout",
+     "roles": []
+    },
+    {
+     "name": "Tianrui Wu",
+     "roles": []
+    },
+    {
+     "name": "Graeme E. Addison",
+     "roles": []
+    },
+    {
+     "name": "Charles Bennett",
+     "roles": []
+    },
+    {
+     "name": "Richard I. Anderson",
+     "roles": []
+    },
+    {
+     "name": "Alexei V. Filippenko",
+     "roles": []
+    },
+    {
+     "name": "Anthony Carr",
+     "roles": []
+    }
+   ],
+   "criticism_severity": "substantive"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "critique-cchp-sample",
+   "target_id": "cchp-2024",
+   "kind": "challenges",
+   "rationale": "A subsample of supernovae shifts the result by about 2.5 km/s/Mpc"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "critique-cchp-sample",
+   "target_id": "no-tension",
+   "kind": "challenges",
+   "rationale": "The low values are a property of the sample"
+  },
+  {
+   "op": "add_unit",
+   "id": "critique-boubel",
+   "kind": "criticism",
+   "domain": "cosmology",
+   "title": "One calibration used here assumed the Hubble constant instead of measuring it",
+   "body": "The supernova distances come from a study that set the constant to 70. The red giant calibration is also off by about 0.1 mag.",
+   "tags": [
+    "distance-ladder"
+   ],
+   "origin": "extracted",
+   "sources": [
+    {
+     "scheme": "arxiv",
+     "id": "2412.08449",
+     "title": "Calibrating the Tully-Fisher Relation to Measure the Hubble Constant",
+     "url": "https://arxiv.org/abs/2412.08449",
+     "quote": "We trace the SN Ia-based calibration used in the TF analysis to a study where $H_0$ was fixed to 70 km/s/Mpc rather than measured, (with host distances derived from redshifts and the Hubble law), thus introducing a discrepancy with the other empirically calibrated indicators."
+    }
+   ],
+   "credits": [
+    {
+     "name": "Daniel Scolnic",
+     "roles": []
+    },
+    {
+     "name": "Paula Boubel",
+     "roles": []
+    },
+    {
+     "name": "Jakob Byrne",
+     "roles": []
+    },
+    {
+     "name": "Adam G. Riess",
+     "roles": []
+    },
+    {
+     "name": "Gagandeep S. Anand",
+     "roles": []
+    }
+   ],
+   "criticism_severity": "substantive"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "critique-boubel",
+   "target_id": "tf-boubel-2024",
+   "kind": "challenges",
+   "rationale": "Removing it raises the value to 76.3"
+  }
+ ]
+}

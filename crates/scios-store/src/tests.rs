@@ -841,6 +841,37 @@ fn search_by_quantity_converts_units() {
     assert!(slugs("critical temperature above 77 K, reproduced").is_empty());
 }
 
+/// The published example loads, and reads the way its README says.
+#[test]
+fn the_hubble_example_reads_as_described() {
+    let mut lab = lab();
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/hubble");
+    for part in ["questions", "values", "explanations", "argument"] {
+        let text = std::fs::read_to_string(format!("{folder}/{part}.json")).unwrap();
+        let out = lab.commit_diff(&serde_json::from_str(&text).unwrap()).unwrap();
+        assert!(out.ok, "{part}: {:?}", out.validation.errors);
+    }
+    let rate = lab.question("hubble-constant").unwrap().unwrap();
+    let rows = &rate.values.as_ref().unwrap().rows;
+    assert_eq!((rows.len(), rows.iter().filter(|r| r.is_current()).count()), (117, 84));
+    assert_eq!(rate.standing, Standing::Competing);
+
+    let why = lab.question("hubble-tension").unwrap().unwrap();
+    assert_eq!(why.answers.len(), 10);
+    // With the same status, an answer nobody has evidence for comes later.
+    let contested: Vec<bool> =
+        why.answers.iter().filter(|a| a.unit.status == UnitStatus::Contested).map(|a| a.supports.is_empty()).collect();
+    assert!(contested.is_sorted() && contested.contains(&true), "{contested:?}");
+
+    // A limit below the only value must not go unmentioned.
+    let dark = lab.question("ede-fraction").unwrap().unwrap();
+    assert_eq!(dark.summary, ["One value: 0.091.", "One limit: below 0.053."]);
+
+    assert_eq!(lab.search("H0 tension", 5).unwrap().questions[0].question.id, why.question.id);
+    // It names explanations to reject them, and cites what speaks against each.
+    assert_eq!(lab.argument("what-is-left").unwrap().unwrap().concerns, Vec::<String>::new());
+}
+
 #[test]
 fn a_question_gathers_its_evidence() {
     let mut lab = percolation();
@@ -853,6 +884,8 @@ fn a_question_gathers_its_evidence() {
     assert!(view.summary[0].contains("2 values from 2 findings, between 0.56 and 0.5927"), "{:?}", view.summary);
     assert!(view.summary[1].contains("14.6σ"), "{:?}", view.summary);
     assert_eq!(view.answers[0].supports.len(), 1);
+    let detail = lab.get_unit_detail("tiny").unwrap().unwrap();
+    assert_eq!(detail.questions.iter().map(|q| &q.id).collect::<Vec<_>>(), [&view.question.id]);
 
     // Running it again gives the same number, not a third value.
     ok(&mut lab, "chloe", vec![

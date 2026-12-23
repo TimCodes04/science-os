@@ -63,6 +63,8 @@ pub struct UnitDetail {
     pub downstream_dependents: Vec<Unit>,
     /// Arguments that cite it.
     pub cited_by: Vec<Unit>,
+    /// The nearest questions it bears on.
+    pub questions: Vec<Unit>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -290,7 +292,13 @@ impl ScienceStore {
             "SELECT u.data FROM citations c JOIN units u ON u.id = c.argument_id WHERE c.unit_id = ?1 ORDER BY u.created_at, u.id",
             [&unit.id],
         )?;
+        let mut questions = BTreeSet::new();
+        for id in self.questions_of(std::slice::from_ref(&unit.id))?.into_values().flatten() {
+            questions.insert(self.canonical_question(&id)?);
+        }
+        questions.remove(&unit.id);
         Ok(Some(UnitDetail {
+            questions: units_by_id(&self.conn, &questions)?,
             incoming: linked("target_id", "source_id")?,
             outgoing: linked("source_id", "target_id")?,
             downstream_dependents,

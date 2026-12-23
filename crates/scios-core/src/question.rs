@@ -205,12 +205,12 @@ impl ReportedValues {
 
     fn summary(&self) -> Vec<String> {
         let points: Vec<&ReportedValue> = self.current().filter(|r| r.measurement.bound == Bound::Point).collect();
-        let limits = self.current().count() - points.len();
+        let limits: Vec<&ReportedValue> = self.current().filter(|r| r.measurement.bound != Bound::Point).collect();
         let unit = show_unit(&self.quantity.unit);
         let mut out = Vec::new();
         match points.as_slice() {
-            [] if limits == 0 => out.push("Nobody has published a value yet.".to_string()),
-            [] => out.push(format!("Only limits so far: {}.", plural(limits, "limit", "limits"))),
+            [] if limits.is_empty() => out.push("Nobody has published a value yet.".to_string()),
+            [] => out.push("No value yet, only limits.".to_string()),
             [only] => out.push(format!("One value: {}{unit}.", show_number(only.value))),
             [first, .., last] => {
                 let papers: BTreeSet<&str> = points.iter().map(|r| r.unit.id.as_str()).collect();
@@ -222,6 +222,14 @@ impl ReportedValues {
                     show_number(last.value)
                 ));
             }
+        }
+        match limits.as_slice() {
+            [] => {}
+            [only] => {
+                let side = if only.measurement.bound == Bound::UpperLimit { "below" } else { "above" };
+                out.push(format!("One limit: {side} {}{unit}.", show_number(only.value)));
+            }
+            many => out.push(format!("{} limits.", many.len())),
         }
         if let Some(total) = self.latest_of {
             out.push(format!("Only the latest of {total} findings are included."));
@@ -268,8 +276,10 @@ pub fn build_question(question: &Unit, parts: &QuestionParts) -> QuestionView {
             .collect();
         answers.push(Answer { supports: into(&link.unit.id, EdgeKind::Supports), objections, unit: link.unit });
     }
+    // Whether there is evidence for it, not how much: counting papers isn't weighing them.
     answers.sort_by(|a, b| {
-        (standing(a.unit.status), &a.unit.created_at, &a.unit.id).cmp(&(standing(b.unit.status), &b.unit.created_at, &b.unit.id))
+        let key = |a: &Answer| (standing(a.unit.status), a.supports.is_empty());
+        key(a).cmp(&key(b)).then_with(|| (&a.unit.created_at, &a.unit.id).cmp(&(&b.unit.created_at, &b.unit.id)))
     });
 
     let values = ReportedValues::new(question, parts);

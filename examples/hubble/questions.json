@@ -1,0 +1,83 @@
+{
+ "author": "hubble-reader",
+ "author_kind": "agent",
+ "message": "Ask how fast the universe expands, and why the answers differ",
+ "operations": [
+  {
+   "op": "add_unit",
+   "id": "hubble-constant",
+   "kind": "problem",
+   "domain": "cosmology",
+   "title": "How fast is the universe expanding today?",
+   "body": "The Hubble constant says how much faster a galaxy recedes for every megaparsec of distance. It can be measured nearby, or predicted from the early universe with a cosmological model.",
+   "tags": [
+    "cosmology"
+   ],
+   "also_called": [
+    "Hubble constant",
+    "Hubble–Lemaître constant",
+    "H0",
+    "H_0",
+    "current expansion rate",
+    "local expansion rate"
+   ],
+   "asks": {
+    "metric": "hubble_constant",
+    "subject": "universe",
+    "unit": "km/s/Mpc"
+   }
+  },
+  {
+   "op": "add_unit",
+   "id": "hubble-tension",
+   "kind": "problem",
+   "domain": "cosmology",
+   "title": "Why do nearby measurements of the expansion rate come out higher than the early universe predicts?",
+   "body": "Most nearby measurements lie around 73 km/s/Mpc. The early universe, read with the standard cosmological model, gives about 67. Either some measurements share an error, or the model is missing something.",
+   "tags": [
+    "cosmology"
+   ],
+   "also_called": [
+    "Hubble tension",
+    "H0 tension",
+    "Hubble discrepancy",
+    "early-late tension"
+   ]
+  },
+  {
+   "op": "add_unit",
+   "id": "ede-fraction",
+   "kind": "problem",
+   "domain": "cosmology",
+   "title": "How much early dark energy was there at its peak?",
+   "body": "Early dark energy would add to the energy of the universe shortly before the microwave background was released. This is the largest share of the total it reached.",
+   "tags": [
+    "cosmology",
+    "early-dark-energy"
+   ],
+   "also_called": [
+    "f_EDE",
+    "EDE fraction"
+   ],
+   "asks": {
+    "metric": "early_dark_energy_fraction",
+    "subject": "universe",
+    "unit": "1"
+   }
+  },
+  {
+   "op": "add_edge",
+   "source_id": "hubble-tension",
+   "target_id": "hubble-constant",
+   "kind": "relates_to",
+   "rationale": "The disagreement is about this quantity"
+  },
+  {
+   "op": "add_edge",
+   "source_id": "ede-fraction",
+   "target_id": "hubble-tension",
+   "kind": "relates_to",
+   "rationale": "Early dark energy is one proposed explanation"
+  }
+ ]
+}

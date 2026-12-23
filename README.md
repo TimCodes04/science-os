@@ -25,6 +25,12 @@ The demo takes about ten seconds. Three example people measure the percolation t
 
 It ends with an open question. An 8×8 lattice gives a different threshold, so the claim is contested. Is it refuted, or is a small lattice a different subject? The graph shows the disagreement. Settling it is up to you.
 
+For real data, load what 136 papers say about the expansion of the universe. [examples/hubble](examples/hubble/README.md) says how it was made and what it can't tell you.
+
+```bash
+examples/hubble/demo.sh
+```
+
 ## Publish by doing the work
 
 ```bash
