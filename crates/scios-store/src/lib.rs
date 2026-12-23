@@ -1,84 +1,147 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+//! Storage for a science-os node.
+//!
+//! `.scios/commits` holds signed commits and `.scios/blobs` holds files, both
+//! named by their BLAKE3 hash. Those two directories are the record. The SQLite
+//! index next to them is a cache that `rebuild` can recreate.
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use chrono::Utc;
-use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use scios_core::{
-    build_domain_dossier, build_frontier, build_topic_brief, compute_explanatory_stats,
-    detect_problem_situations, epistemic_rules, generate_api_token, generate_keypair,
-    hash_api_token, hash_commit_payload, hash_edge_payload, hash_unit_payload, sign_digest,
-    validate_proposal_with_policies, verify_digest_signature, AuthorKind, CriticismSeverity,
-    DiffCommit, DiffOp, DiffProposal, DomainDossier, DomainPolicy, Edge, EdgeKind,
-    ExplanatoryStats, FrontierSnapshot, GraphSnapshot, PqKeypair, PqSignature, ProblemSituation,
-    RuleDefinition, SourceRef, SyncBundle, TopicBrief, Unit, UnitKind, UnitStatus,
-    ValidationResult,
+    apply, format_time, generate_keypair, hash_payload, is_blake3_hex, lint, parse_payload, prepare,
+    receipt_digest, references, registration_digest, sign_digest, verify_digest_signature, AuthorKind, Blob,
+    CommitPayload, CommitView, DiffProposal, DomainPolicy, Edge, PqKeypair, PqSignature, Receipt,
+    RuleSeverity, RuleViolation, SignedCommit, SyncBundle, ValidationResult, FORMAT_VERSION,
 };
+
+mod index;
+mod views;
+
+pub use index::normalize_source;
+pub use views::*;
+
+/// Largest file accepted as a blob. Larger data belongs in a data repository,
+/// linked by URL and digest.
+pub const MAX_BLOB_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CLOCK_SKEW: chrono::Duration = chrono::Duration::minutes(10);
+const NODE_KEY: &str = "node";
 
 #[derive(Debug, Error)]
 pub enum StoreError {
-    #[error("science-os repository not initialized at {0}")]
+    #[error("no science-os repository at {0}. Run `scios init` first")]
     NotInitialized(PathBuf),
-    #[error("science-os repository already initialized at {0}")]
+    #[error("a science-os repository already exists at {0}")]
     AlreadyInitialized(PathBuf),
+    #[error("{0} was written by an older version of science-os, which didn't sign every commit. Move its .scios folder away and run `scios init`")]
+    OldFormat(PathBuf),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("SQLite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    #[error("Serialization error: {0}")]
+    #[error("serialisation error: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("Cryptography error: {0}")]
+    #[error("cryptography error: {0}")]
     Crypto(String),
-    #[error("Corrupted store data: {0}")]
+    #[error("damaged repository: {0}")]
     Corrupted(String),
+    #[error("{0}")]
+    Invalid(String),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct QueryFilter {
-    pub kind: Option<UnitKind>,
-    pub status: Option<UnitStatus>,
-    pub domain: Option<String>,
-    pub search: Option<String>,
-    pub limit: Option<usize>,
-    pub offset: Option<usize>,
+fn invalid<T>(message: impl Into<String>) -> Result<T> {
+    Err(StoreError::Invalid(message.into()))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EdgeWithUnit {
-    pub edge: Edge,
-    pub unit: Unit,
+fn default_hops() -> usize {
+    2
 }
 
+/// Choices local to this node. They are never synced: each lab decides for
+/// itself whom it trusts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeConfig {
+    pub format: u32,
+    /// Keys this node trusts directly. Empty means every key counts.
+    #[serde(default)]
+    pub trust_roots: Vec<String>,
+    /// How many vouching steps from a root still count.
+    #[serde(default = "default_hops")]
+    pub vouch_hops: usize,
+    /// Who may submit commits over the network.
+    #[serde(default)]
+    pub members: Vec<Member>,
+    #[serde(default)]
+    pub policies: Vec<DomainPolicy>,
+}
+
+impl Default for NodeConfig {
+    fn default() -> Self {
+        Self {
+            format: FORMAT_VERSION,
+            trust_roots: Vec::new(),
+            vouch_hops: default_hops(),
+            members: Vec::new(),
+            policies: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub handle: String,
+    pub key_id: String,
+    pub author_kind: AuthorKind,
+    pub registered_at: String,
+}
+
+/// Proof that whoever asks for a handle holds the key they present.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UnitDetail {
-    pub unit: Unit,
-    pub incoming: Vec<EdgeWithUnit>,
-    pub outgoing: Vec<EdgeWithUnit>,
-    pub downstream_dependents: Vec<Unit>,
+pub struct Registration {
+    pub handle: String,
+    #[serde(default)]
+    pub author_kind: AuthorKind,
+    /// Signature over `registration_digest(handle, key_id)`.
+    pub signature: PqSignature,
+}
+
+/// A signing key kept on this machine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalIdentity {
+    pub handle: String,
+    pub author_kind: AuthorKind,
+    pub keypair: PqKeypair,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommitOutcome {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commit: Option<DiffCommit>,
+    pub commit: Option<CommitView>,
     pub validation: ValidationResult,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IntegrityReport {
     pub ok: bool,
-    pub head: Option<String>,
+    pub heads: Vec<String>,
+    /// Commits whose hash and signature were both checked.
     pub commits_verified: usize,
-    pub signatures_verified: usize,
-    pub objects_verified: usize,
+    pub blobs_verified: usize,
+    /// Units and links whose indexed state matches a fresh replay of the log.
+    pub replayed: usize,
+    /// Commits that are signed but broke a rule, so have no effect.
+    pub not_applied: usize,
+    pub missing_blobs: Vec<String>,
     pub errors: Vec<String>,
 }
 
@@ -87,115 +150,170 @@ pub struct SyncImportReport {
     pub ok: bool,
     pub imported_commits: usize,
     pub skipped_commits: usize,
-    pub new_head: Option<String>,
+    pub imported_blobs: usize,
+    pub not_applied: Vec<String>,
+    pub heads: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RepoStatus {
-    pub root: String,
-    pub head: Option<String>,
-    pub key_id: Option<String>,
-    pub units: usize,
-    pub edges: usize,
-    pub commits: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContributorRecord {
-    pub handle: String,
-    pub author_kind: AuthorKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub affiliation: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub orcid: Option<String>,
-    pub key_id: String,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RegisteredContributor {
-    pub contributor: ContributorRecord,
-    pub api_token: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "object_type", rename_all = "snake_case")]
-enum StoredObject {
-    Commit(DiffCommit),
-    Unit(Unit),
-    Edge(Edge),
+#[derive(Serialize, Deserialize)]
+struct StoredCommit {
+    received_at: String,
+    #[serde(flatten)]
+    commit: SignedCommit,
 }
 
 pub struct ScienceStore {
     root: PathBuf,
-    scios_dir: PathBuf,
-    objects_dir: PathBuf,
-    keys_dir: PathBuf,
-    head_path: PathBuf,
+    dir: PathBuf,
+    config: NodeConfig,
     conn: Connection,
+}
+
+fn now() -> String {
+    format_time(Utc::now())
+}
+
+/// Write so that a crash leaves either the old file or the new one.
+fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
+    let dir = path.parent().expect("repository files have a parent");
+    fs::create_dir_all(dir)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if private {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn hash_dir(base: &Path, hash: &str) -> PathBuf {
+    base.join(&hash[..2]).join(hash)
+}
+
+fn list_hashed(base: &Path) -> Result<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    if !base.exists() {
+        return Ok(out);
+    }
+    for shard in fs::read_dir(base)? {
+        let shard = shard?.path();
+        if shard.is_dir() {
+            for file in fs::read_dir(shard)? {
+                let name = file?.file_name().to_string_lossy().into_owned();
+                if is_blake3_hex(&name) {
+                    out.insert(name);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Check hash, signature, structure and that the signer is the stated author.
+fn check_commit(commit: &SignedCommit) -> Result<CommitPayload> {
+    let short = commit.id.chars().take(12).collect::<String>();
+    if hash_payload(&commit.payload) != commit.id {
+        return invalid(format!("commit {short}: the content doesn't match its hash"));
+    }
+    if !verify_digest_signature(&commit.id, &commit.signature).unwrap_or(false) {
+        return invalid(format!("commit {short}: bad signature"));
+    }
+    let payload = parse_payload(&commit.payload)
+        .map_err(|e| StoreError::Invalid(format!("commit {short}: {}", index::describe(&e))))?;
+    if payload.format != FORMAT_VERSION {
+        return invalid(format!("commit {short}: unsupported format {}", payload.format));
+    }
+    if payload.author_key != commit.signature.key_id {
+        return invalid(format!("commit {short}: signed by a different key than its author's"));
+    }
+    let created = chrono::DateTime::parse_from_rfc3339(&payload.created_at)
+        .map_err(|e| StoreError::Invalid(e.to_string()))?;
+    if created.with_timezone(&Utc) > Utc::now() + MAX_CLOCK_SKEW {
+        return invalid(format!("commit {short}: dated in the future ({})", payload.created_at));
+    }
+    Ok(payload)
+}
+
+/// Blobs a commit needs: stored artifacts and run inputs.
+fn blob_refs(payload: &CommitPayload) -> BTreeSet<String> {
+    use scios_core::DiffOp;
+    let mut out = BTreeSet::new();
+    let mut add = |artifacts: Option<&Vec<scios_core::ArtifactRef>>, run: Option<&scios_core::RunSpec>| {
+        out.extend(artifacts.into_iter().flatten().filter_map(|a| a.uri.strip_prefix("blake3:")).map(str::to_string));
+        out.extend(run.into_iter().flat_map(|r| &r.inputs).map(|i| i.blake3.clone()));
+    };
+    for op in &payload.operations {
+        match op {
+            DiffOp::AddUnit { content, .. } => add(Some(&content.artifacts), content.run.as_ref()),
+            DiffOp::UpdateUnit { patch, .. } => {
+                add(patch.artifacts.as_ref(), patch.run.as_ref().and_then(|r| r.as_ref()))
+            }
+            _ => {}
+        }
+    }
+    out.retain(|h| is_blake3_hex(h));
+    out
 }
 
 impl ScienceStore {
     pub fn init(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
-        let scios_dir = root.join(".scios");
-        if scios_dir.exists() {
+        let dir = root.join(".scios");
+        if dir.exists() {
             return Err(StoreError::AlreadyInitialized(root));
         }
-
-        let objects_dir = scios_dir.join("objects");
-        let keys_dir = scios_dir.join("keys");
-        fs::create_dir_all(&objects_dir)?;
-        fs::create_dir_all(&keys_dir)?;
-
-        let head_path = scios_dir.join("HEAD");
-        fs::write(&head_path, "")?;
-
-        let db_path = scios_dir.join("index.sqlite");
-        let conn = Connection::open(&db_path)?;
-        let store = Self {
-            root,
-            scios_dir,
-            objects_dir,
-            keys_dir,
-            head_path,
-            conn,
-        };
-        store.init_schema()?;
-        store.ensure_default_keypair()?;
-        Ok(store)
+        for sub in ["commits", "blobs", "keys"] {
+            fs::create_dir_all(dir.join(sub))?;
+        }
+        write_atomic(&dir.join("config.json"), &serde_json::to_vec_pretty(&NodeConfig::default())?, false)?;
+        Self::open(root)
     }
 
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
-        let scios_dir = root.join(".scios");
-        let db_path = scios_dir.join("index.sqlite");
-        if !scios_dir.exists() || !db_path.exists() {
+        let dir = root.join(".scios");
+        if !dir.exists() {
             return Err(StoreError::NotInitialized(root));
         }
-
-        let objects_dir = scios_dir.join("objects");
-        let keys_dir = scios_dir.join("keys");
-        let head_path = scios_dir.join("HEAD");
-        let conn = Connection::open(&db_path)?;
-        let store = Self {
-            root,
-            scios_dir,
-            objects_dir,
-            keys_dir,
-            head_path,
-            conn,
-        };
-        store.init_schema()?;
+        let config_path = dir.join("config.json");
+        if !config_path.exists() {
+            return Err(StoreError::OldFormat(root));
+        }
+        let config: NodeConfig = serde_json::from_slice(&fs::read(config_path)?)?;
+        if config.format != FORMAT_VERSION {
+            return invalid(format!("this repository uses format {}, and this version reads {FORMAT_VERSION}", config.format));
+        }
+        let index_path = dir.join("index.sqlite");
+        let had_index = index_path.exists();
+        let conn = Self::open_index(&index_path)?;
+        let mut store = Self { root, dir, config, conn };
+        if !had_index && !list_hashed(&store.dir.join("commits"))?.is_empty() {
+            store.rebuild()?;
+        }
         Ok(store)
     }
 
+    fn open_index(path: &Path) -> Result<Connection> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(10))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.set_prepared_statement_cache_capacity(64);
+        conn.execute_batch(index::SCHEMA)?;
+        Ok(conn)
+    }
+
     pub fn open_or_init(root: impl AsRef<Path>) -> Result<Self> {
-        let root_ref = root.as_ref();
-        if root_ref.join(".scios").join("index.sqlite").exists() {
-            Self::open(root_ref)
+        if root.as_ref().join(".scios").exists() {
+            Self::open(root)
         } else {
-            Self::init(root_ref)
+            Self::init(root)
         }
     }
 
@@ -204,1827 +322,608 @@ impl ScienceStore {
     }
 
     pub fn scios_dir(&self) -> &Path {
-        &self.scios_dir
+        &self.dir
     }
 
-    fn init_schema(&self) -> Result<()> {
-        self.conn.execute_batch(
-            "
-            PRAGMA journal_mode = WAL;
-            PRAGMA foreign_keys = ON;
-            PRAGMA busy_timeout = 5000;
-
-            CREATE TABLE IF NOT EXISTS units (
-                id TEXT PRIMARY KEY,
-                content_hash TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                title TEXT NOT NULL,
-                body TEXT NOT NULL,
-                status TEXT NOT NULL,
-                domain TEXT NOT NULL,
-                tags_json TEXT NOT NULL,
-                scope TEXT,
-                assumptions_json TEXT NOT NULL,
-                forbids_json TEXT NOT NULL,
-                criticism_severity TEXT,
-                measurements_json TEXT NOT NULL,
-                artifacts_json TEXT NOT NULL,
-                sources_json TEXT NOT NULL DEFAULT '[]',
-                metadata_json TEXT NOT NULL,
-                author TEXT NOT NULL,
-                author_kind TEXT NOT NULL,
-                version INTEGER NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS edges (
-                id TEXT PRIMARY KEY,
-                content_hash TEXT NOT NULL,
-                source_id TEXT NOT NULL,
-                target_id TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                rationale TEXT NOT NULL,
-                weight REAL NOT NULL,
-                author TEXT NOT NULL,
-                author_kind TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (source_id) REFERENCES units(id) ON DELETE CASCADE,
-                FOREIGN KEY (target_id) REFERENCES units(id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS commits (
-                seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                id TEXT UNIQUE NOT NULL,
-                parents_json TEXT NOT NULL,
-                author TEXT NOT NULL,
-                author_kind TEXT NOT NULL,
-                message TEXT NOT NULL,
-                operations_json TEXT NOT NULL,
-                warnings_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                signature_json TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS policies (
-                domain TEXT PRIMARY KEY,
-                policy_json TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS contributors (
-                handle TEXT PRIMARY KEY,
-                author_kind TEXT NOT NULL,
-                affiliation TEXT,
-                orcid TEXT,
-                token_hash TEXT UNIQUE NOT NULL,
-                key_id TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-
-            CREATE VIRTUAL TABLE IF NOT EXISTS units_fts USING fts5(
-                id UNINDEXED,
-                title,
-                body,
-                domain,
-                tags,
-                scope,
-                sources
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_units_kind ON units(kind);
-            CREATE INDEX IF NOT EXISTS idx_units_status ON units(status);
-            CREATE INDEX IF NOT EXISTS idx_units_domain ON units(domain);
-            CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source_id);
-            CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id);
-            CREATE INDEX IF NOT EXISTS idx_edges_kind ON edges(kind);
-            ",
-        )?;
-        self.migrate_schema()?;
-        Ok(())
+    pub fn config(&self) -> &NodeConfig {
+        &self.config
     }
 
-    fn migrate_schema(&self) -> Result<()> {
-        let mut has_sources_col = false;
-        {
-            let mut stmt = self.conn.prepare("PRAGMA table_info(units)")?;
-            let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
-            for c in cols {
-                if c? == "sources_json" {
-                    has_sources_col = true;
-                    break;
-                }
-            }
-        }
-        if !has_sources_col {
-            self.conn
-                .execute("ALTER TABLE units ADD COLUMN sources_json TEXT NOT NULL DEFAULT '[]'", [])?;
-        }
-
-        let mut has_fts_sources = false;
-        {
-            let mut stmt = self.conn.prepare("PRAGMA table_info(units_fts)")?;
-            let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
-            for c in cols {
-                if c? == "sources" {
-                    has_fts_sources = true;
-                    break;
-                }
-            }
-        }
-        if !has_fts_sources {
-            self.conn.execute_batch(
-                "DROP TABLE IF EXISTS units_fts;
-                 CREATE VIRTUAL TABLE units_fts USING fts5(
-                     id UNINDEXED, title, body, domain, tags, scope, sources
-                 );",
-            )?;
-            let mut stmt = self.conn.prepare(
-                "SELECT id, title, body, domain, tags_json, scope, sources_json FROM units",
-            )?;
-            let rows = stmt
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, Option<String>>(5)?,
-                        r.get::<_, String>(6)?,
-                    ))
-                })?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            for (id, title, body, domain, tags_json, scope, sources_json) in rows {
-                let tags: BTreeSet<String> = serde_json::from_str(&tags_json).unwrap_or_default();
-                let tags_fts = tags.into_iter().collect::<Vec<_>>().join(" ");
-                let sources: Vec<SourceRef> = serde_json::from_str(&sources_json).unwrap_or_default();
-                let sources_fts = Self::format_sources_fts(&sources);
-                self.conn.execute(
-                    "INSERT INTO units_fts (id, title, body, domain, tags, scope, sources)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        id,
-                        title,
-                        body,
-                        domain,
-                        tags_fts,
-                        scope.as_deref().unwrap_or(""),
-                        sources_fts
-                    ],
-                )?;
-            }
+    /// Change node settings. Status is recomputed because trust may have moved.
+    pub fn update_config(&mut self, change: impl FnOnce(&mut NodeConfig)) -> Result<()> {
+        // Re-read, so a running daemon and the CLI don't undo each other's edits.
+        let mut config: NodeConfig = serde_json::from_slice(&fs::read(self.dir.join("config.json"))?)?;
+        change(&mut config);
+        write_atomic(&self.dir.join("config.json"), &serde_json::to_vec_pretty(&config)?, false)?;
+        let trust_changed =
+            config.trust_roots != self.config.trust_roots || config.vouch_hops != self.config.vouch_hops;
+        self.config = config;
+        if trust_changed {
+            let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            index::derive(&tx, &self.config, &index::Touched { everything: true, ..Default::default() })?;
+            tx.commit()?;
         }
         Ok(())
     }
 
-    fn format_sources_fts(sources: &[SourceRef]) -> String {
-        sources
-            .iter()
-            .map(|s| {
-                let title = s.title.as_deref().unwrap_or("");
-                format!("{}:{} {} {}", s.scheme, s.id, s.id, title)
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
+    // ── Identities ────────────────────────────────────────────────────────
+
+    fn key_path(&self, handle: &str) -> PathBuf {
+        let safe: String = handle.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(40).collect();
+        // The hash keeps "a.b" and "a_b" apart.
+        let hash = blake3::hash(handle.as_bytes()).to_hex();
+        self.dir.join("keys").join(format!("{safe}-{}.ml-dsa-65.json", &hash[..8]))
     }
 
-    fn contributor_key_name(handle: &str) -> String {
-        let sanitized: String = handle
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c.to_ascii_lowercase()
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        format!("contributor_{sanitized}")
-    }
-
-    fn validate_handle(handle: &str) -> Result<String> {
-        let trimmed = handle.trim().trim_start_matches('@');
-        if trimmed.len() < 2 || trimmed.len() > 48 {
-            return Err(StoreError::Crypto(
-                "Contributor handle must be 2–48 characters.".to_string(),
-            ));
-        }
-        if !trimmed
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
-        {
-            return Err(StoreError::Crypto(
-                "Contributor handle may contain only letters, digits, '.', '_', and '-'."
-                    .to_string(),
-            ));
-        }
-        Ok(trimmed.to_string())
-    }
-
-    /// Register a new contributor with a dedicated ML-DSA-65 keypair and personal bearer token.
-    pub fn register_contributor(
-        &self,
-        handle: &str,
-        author_kind: AuthorKind,
-        affiliation: Option<&str>,
-        orcid: Option<&str>,
-    ) -> Result<RegisteredContributor> {
-        let clean_handle = Self::validate_handle(handle)?;
-        if self.get_contributor(&clean_handle)?.is_some() {
-            return Err(StoreError::Crypto(format!(
-                "Contributor handle \"{clean_handle}\" is already registered."
-            )));
-        }
-
-        let key_name = Self::contributor_key_name(&clean_handle);
-        let key_path = self.keys_dir.join(format!("{key_name}.ml-dsa-65.json"));
-        let kp = if key_path.exists() {
-            self.load_keypair(&key_name)?
-        } else {
-            self.generate_and_save_key(&key_name)?
-        };
-
-        let api_token = generate_api_token().map_err(StoreError::Crypto)?;
-        let token_hash = hash_api_token(&api_token);
-        let created_at = Utc::now().to_rfc3339();
-        let clean_aff = affiliation.map(str::trim).filter(|s| !s.is_empty());
-        let clean_orcid = orcid.map(str::trim).filter(|s| !s.is_empty());
-
-        self.conn.execute(
-            "INSERT INTO contributors (handle, author_kind, affiliation, orcid, token_hash, key_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                clean_handle,
-                author_kind.as_str(),
-                clean_aff,
-                clean_orcid,
-                token_hash,
-                kp.key_id,
-                created_at
-            ],
-        )?;
-
-        Ok(RegisteredContributor {
-            contributor: ContributorRecord {
-                handle: clean_handle,
-                author_kind,
-                affiliation: clean_aff.map(ToString::to_string),
-                orcid: clean_orcid.map(ToString::to_string),
-                key_id: kp.key_id,
-                created_at,
-            },
-            api_token,
-        })
-    }
-
-    pub fn authenticate_token(&self, token: &str) -> Result<Option<ContributorRecord>> {
-        let trimmed = token.trim();
-        if trimmed.is_empty() {
+    pub fn local_identity(&self, handle: &str) -> Result<Option<LocalIdentity>> {
+        let path = self.key_path(handle);
+        if !path.exists() {
             return Ok(None);
         }
-        let hash = hash_api_token(trimmed);
-        self.conn
-            .query_row(
-                "SELECT handle, author_kind, affiliation, orcid, key_id, created_at
-                 FROM contributors WHERE token_hash = ?1",
-                params![hash],
-                |row| {
-                    let ak_str: String = row.get(1)?;
-                    let author_kind: AuthorKind =
-                        serde_json::from_value(serde_json::Value::String(ak_str))
-                            .unwrap_or(AuthorKind::Human);
-                    Ok(ContributorRecord {
-                        handle: row.get(0)?,
-                        author_kind,
-                        affiliation: row.get(2)?,
-                        orcid: row.get(3)?,
-                        key_id: row.get(4)?,
-                        created_at: row.get(5)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(Into::into)
+        Ok(Some(serde_json::from_slice(&fs::read(path)?)?))
     }
 
-    pub fn get_contributor(&self, handle: &str) -> Result<Option<ContributorRecord>> {
-        let clean = handle.trim().trim_start_matches('@');
-        self.conn
-            .query_row(
-                "SELECT handle, author_kind, affiliation, orcid, key_id, created_at
-                 FROM contributors WHERE LOWER(handle) = LOWER(?1)",
-                params![clean],
-                |row| {
-                    let ak_str: String = row.get(1)?;
-                    let author_kind: AuthorKind =
-                        serde_json::from_value(serde_json::Value::String(ak_str))
-                            .unwrap_or(AuthorKind::Human);
-                    Ok(ContributorRecord {
-                        handle: row.get(0)?,
-                        author_kind,
-                        affiliation: row.get(2)?,
-                        orcid: row.get(3)?,
-                        key_id: row.get(4)?,
-                        created_at: row.get(5)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(Into::into)
-    }
-
-    pub fn list_contributors(&self) -> Result<Vec<ContributorRecord>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT handle, author_kind, affiliation, orcid, key_id, created_at
-             FROM contributors ORDER BY created_at DESC",
-        )?;
-        let rows = stmt
-            .query_map([], |row| {
-                let ak_str: String = row.get(1)?;
-                let author_kind: AuthorKind =
-                    serde_json::from_value(serde_json::Value::String(ak_str))
-                        .unwrap_or(AuthorKind::Human);
-                Ok(ContributorRecord {
-                    handle: row.get(0)?,
-                    author_kind,
-                    affiliation: row.get(2)?,
-                    orcid: row.get(3)?,
-                    key_id: row.get(4)?,
-                    created_at: row.get(5)?,
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
-
-    fn default_key_path(&self) -> PathBuf {
-        self.keys_dir.join("default.ml-dsa-65.json")
-    }
-
-    pub fn ensure_default_keypair(&self) -> Result<PqKeypair> {
-        let key_path = self.default_key_path();
-        if key_path.exists() {
-            let raw = fs::read_to_string(&key_path)?;
-            return Ok(serde_json::from_str(&raw)?);
+    pub fn local_identities(&self) -> Result<Vec<LocalIdentity>> {
+        let mut out: Vec<LocalIdentity> = Vec::new();
+        for entry in fs::read_dir(self.dir.join("keys"))? {
+            let path = entry?.path();
+            if path.to_string_lossy().ends_with(".ml-dsa-65.json") {
+                let identity: LocalIdentity = serde_json::from_slice(&fs::read(path)?)?;
+                if identity.author_kind != AuthorKind::System {
+                    out.push(identity);
+                }
+            }
         }
-        self.generate_and_save_key("default")
-    }
-
-    pub fn generate_and_save_key(&self, name: &str) -> Result<PqKeypair> {
-        fs::create_dir_all(&self.keys_dir)?;
-        let kp = generate_keypair().map_err(StoreError::Crypto)?;
-        let path = self.keys_dir.join(format!("{name}.ml-dsa-65.json"));
-        let bytes = serde_json::to_vec_pretty(&kp)?;
-        fs::write(&path, bytes)?;
-        #[cfg(unix)]
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        Ok(kp)
-    }
-
-    pub fn load_keypair(&self, name: &str) -> Result<PqKeypair> {
-        let path = self.keys_dir.join(format!("{name}.ml-dsa-65.json"));
-        let raw = fs::read_to_string(&path)?;
-        Ok(serde_json::from_str(&raw)?)
-    }
-
-    pub fn head(&self) -> Result<Option<String>> {
-        if !self.head_path.exists() {
-            return Ok(None);
-        }
-        let raw = fs::read_to_string(&self.head_path)?;
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(trimmed.to_string()))
-        }
-    }
-
-    fn object_path(&self, hash: &str) -> PathBuf {
-        let prefix = if hash.len() >= 2 { &hash[..2] } else { "00" };
-        self.objects_dir.join(prefix).join(format!("{hash}.json"))
-    }
-
-    fn write_object(&self, hash: &str, obj: &StoredObject) -> Result<()> {
-        let path = self.object_path(hash);
-        if path.exists() {
-            return Ok(());
-        }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let bytes = serde_json::to_vec_pretty(obj)?;
-        let tmp_path = path.with_extension(format!("tmp.{}", std::process::id()));
-        fs::write(&tmp_path, bytes)?;
-        fs::rename(tmp_path, path)?;
-        Ok(())
-    }
-
-    fn write_head_atomic(&self, hash: &str) -> Result<()> {
-        let tmp_path = self
-            .head_path
-            .with_extension(format!("tmp.{}", std::process::id()));
-        fs::write(&tmp_path, format!("{hash}\n"))?;
-        fs::rename(tmp_path, &self.head_path)?;
-        Ok(())
-    }
-
-    fn read_object(&self, hash: &str) -> Result<StoredObject> {
-        let path = self.object_path(hash);
-        let raw = fs::read(&path)?;
-        let parsed: StoredObject = serde_json::from_slice(&raw)?;
-        Ok(parsed)
-    }
-
-    pub fn list_rules(&self) -> Vec<RuleDefinition> {
-        epistemic_rules()
-    }
-
-    pub fn set_domain_policy(&self, policy: &DomainPolicy) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO policies (domain, policy_json) VALUES (?1, ?2)
-             ON CONFLICT(domain) DO UPDATE SET policy_json = excluded.policy_json",
-            params![policy.domain.to_lowercase(), serde_json::to_string(policy)?],
-        )?;
-        Ok(())
-    }
-
-    pub fn list_domain_policies(&self) -> Result<Vec<DomainPolicy>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT policy_json FROM policies ORDER BY domain ASC")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(serde_json::from_str(&row?)?);
-        }
+        out.sort_by(|a, b| a.handle.cmp(&b.handle));
         Ok(out)
     }
 
-    pub fn status(&self) -> Result<RepoStatus> {
-        let units: usize = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM units", [], |r| r.get(0))?;
-        let edges: usize = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM edges", [], |r| r.get(0))?;
-        let commits: usize =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM commits", [], |r| r.get(0))?;
-        let key_id = if self.default_key_path().exists() {
-            self.load_keypair("default").ok().map(|k| k.key_id)
-        } else {
-            None
-        };
-        Ok(RepoStatus {
-            root: self.root.display().to_string(),
-            head: self.head()?,
-            key_id,
-            units,
-            edges,
-            commits,
-        })
-    }
-
-    fn row_to_unit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Unit> {
-        let kind_str: String = row.get(2)?;
-        let status_str: String = row.get(5)?;
-        let tags_json: String = row.get(7)?;
-        let assumptions_json: String = row.get(9)?;
-        let forbids_json: String = row.get(10)?;
-        let crit_sev_str: Option<String> = row.get(11)?;
-        let measurements_json: String = row.get(12)?;
-        let artifacts_json: String = row.get(13)?;
-        let sources_json: String = row.get(14)?;
-        let metadata_json: String = row.get(15)?;
-        let author_kind_str: String = row.get(17)?;
-
-        let kind: UnitKind = serde_json::from_value(serde_json::Value::String(kind_str))
-            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e)))?;
-        let status: UnitStatus = serde_json::from_value(serde_json::Value::String(status_str))
-            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(e)))?;
-        let author_kind: AuthorKind = serde_json::from_value(serde_json::Value::String(author_kind_str))
-            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(17, rusqlite::types::Type::Text, Box::new(e)))?;
-        let criticism_severity: Option<CriticismSeverity> = match crit_sev_str {
-            Some(s) => Some(
-                serde_json::from_value(serde_json::Value::String(s)).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(11, rusqlite::types::Type::Text, Box::new(e))
-                })?,
-            ),
-            None => None,
-        };
-
-        Ok(Unit {
-            id: row.get(0)?,
-            content_hash: row.get(1)?,
-            kind,
-            title: row.get(3)?,
-            body: row.get(4)?,
-            status,
-            domain: row.get(6)?,
-            tags: serde_json::from_str(&tags_json).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(e))
-            })?,
-            scope: row.get(8)?,
-            assumptions: serde_json::from_str(&assumptions_json).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(e))
-            })?,
-            forbids: serde_json::from_str(&forbids_json).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, Box::new(e))
-            })?,
-            criticism_severity,
-            measurements: serde_json::from_str(&measurements_json).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(12, rusqlite::types::Type::Text, Box::new(e))
-            })?,
-            artifacts: serde_json::from_str(&artifacts_json).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(13, rusqlite::types::Type::Text, Box::new(e))
-            })?,
-            sources: serde_json::from_str(&sources_json).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(14, rusqlite::types::Type::Text, Box::new(e))
-            })?,
-            metadata: serde_json::from_str(&metadata_json).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(15, rusqlite::types::Type::Text, Box::new(e))
-            })?,
-            author: row.get(16)?,
+    /// Get or create the key for a handle on this machine.
+    pub fn ensure_identity(&self, handle: &str, author_kind: AuthorKind) -> Result<LocalIdentity> {
+        if let Some(existing) = self.local_identity(handle)? {
+            if existing.author_kind != author_kind {
+                return invalid(format!(
+                    "\"{handle}\" is a {} identity on this machine, so it can't sign as {}. Use another name.",
+                    existing.author_kind.as_str(),
+                    author_kind.as_str()
+                ));
+            }
+            return Ok(existing);
+        }
+        let identity = LocalIdentity {
+            handle: handle.to_string(),
             author_kind,
-            version: row.get(18)?,
-            created_at: row.get(19)?,
-            updated_at: row.get(20)?,
-        })
-    }
-
-    fn row_to_edge(row: &rusqlite::Row<'_>) -> rusqlite::Result<Edge> {
-        let kind_str: String = row.get(4)?;
-        let author_kind_str: String = row.get(8)?;
-        let kind: EdgeKind = serde_json::from_value(serde_json::Value::String(kind_str))
-            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(e)))?;
-        let author_kind: AuthorKind = serde_json::from_value(serde_json::Value::String(author_kind_str))
-            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(e)))?;
-
-        Ok(Edge {
-            id: row.get(0)?,
-            content_hash: row.get(1)?,
-            source_id: row.get(2)?,
-            target_id: row.get(3)?,
-            kind,
-            rationale: row.get(5)?,
-            weight: row.get(6)?,
-            author: row.get(7)?,
-            author_kind,
-            created_at: row.get(9)?,
-        })
-    }
-
-    pub fn snapshot(&self) -> Result<GraphSnapshot> {
-        let mut unit_stmt = self.conn.prepare(
-            "SELECT id, content_hash, kind, title, body, status, domain, tags_json, scope,
-                    assumptions_json, forbids_json, criticism_severity, measurements_json,
-                    artifacts_json, sources_json, metadata_json, author, author_kind, version, created_at, updated_at
-             FROM units ORDER BY created_at ASC, id ASC",
-        )?;
-        let units = unit_stmt
-            .query_map([], Self::row_to_unit)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-
-        let mut edge_stmt = self.conn.prepare(
-            "SELECT id, content_hash, source_id, target_id, kind, rationale, weight, author, author_kind, created_at
-             FROM edges ORDER BY created_at ASC, id ASC",
-        )?;
-        let edges = edge_stmt
-            .query_map([], Self::row_to_edge)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-
-        Ok(GraphSnapshot { units, edges })
-    }
-
-    fn extract_search_tokens(raw: &str) -> Vec<String> {
-        const STOP_WORDS: &[&str] = &[
-            "a", "an", "the", "is", "are", "was", "were", "do", "does", "did", "how", "why",
-            "what", "when", "where", "who", "which", "in", "of", "on", "to", "for", "with", "by",
-            "from", "at", "and", "or", "about", "can", "we", "still", "really", "real", "into",
-            "that", "this", "it", "be", "have", "has", "not", "no",
-        ];
-
-        let all_tokens: Vec<String> = raw
-            .split(|c: char| !c.is_alphanumeric() && c != '-')
-            .map(|t| t.trim_matches('-').replace('"', ""))
-            .filter(|t| !t.is_empty())
-            .collect();
-
-        if all_tokens.is_empty() {
-            return all_tokens;
-        }
-
-        let filtered: Vec<String> = all_tokens
-            .iter()
-            .filter(|t| {
-                let lower = t.to_ascii_lowercase();
-                !STOP_WORDS.contains(&lower.as_str())
-            })
-            .cloned()
-            .collect();
-
-        if filtered.is_empty() {
-            all_tokens
-        } else {
-            filtered
-        }
-    }
-
-    fn format_fts_query(tokens: &[String], operator: &str) -> Option<String> {
-        if tokens.is_empty() {
-            None
-        } else {
-            Some(
-                tokens
-                    .iter()
-                    .map(|t| format!("\"{t}\"*"))
-                    .collect::<Vec<_>>()
-                    .join(&format!(" {operator} ")),
-            )
-        }
-    }
-
-    fn execute_query_units(
-        &self,
-        filter: &QueryFilter,
-        fts_expr: Option<&str>,
-    ) -> Result<Vec<Unit>> {
-        let mut clauses: Vec<String> = Vec::new();
-        let mut bind_values: Vec<SqlValue> = Vec::new();
-
-        if let Some(kind) = filter.kind {
-            clauses.push("u.kind = ?".to_string());
-            bind_values.push(SqlValue::Text(kind.as_str().to_string()));
-        }
-        if let Some(status) = filter.status {
-            clauses.push("u.status = ?".to_string());
-            bind_values.push(SqlValue::Text(status.as_str().to_string()));
-        }
-        if let Some(domain) = filter
-            .domain
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            clauses.push("LOWER(u.domain) = LOWER(?)".to_string());
-            bind_values.push(SqlValue::Text(domain.to_string()));
-        }
-
-        let mut sql = if let Some(fts_q) = fts_expr {
-            clauses.push("units_fts MATCH ?".to_string());
-            bind_values.push(SqlValue::Text(fts_q.to_string()));
-            "SELECT u.id, u.content_hash, u.kind, u.title, u.body, u.status, u.domain, u.tags_json, u.scope,
-                    u.assumptions_json, u.forbids_json, u.criticism_severity, u.measurements_json,
-                    u.artifacts_json, u.sources_json, u.metadata_json, u.author, u.author_kind, u.version, u.created_at, u.updated_at
-             FROM units u
-             JOIN units_fts ON units_fts.id = u.id"
-                .to_string()
-        } else {
-            "SELECT u.id, u.content_hash, u.kind, u.title, u.body, u.status, u.domain, u.tags_json, u.scope,
-                    u.assumptions_json, u.forbids_json, u.criticism_severity, u.measurements_json,
-                    u.artifacts_json, u.sources_json, u.metadata_json, u.author, u.author_kind, u.version, u.created_at, u.updated_at
-             FROM units u"
-                .to_string()
+            keypair: generate_keypair().map_err(StoreError::Crypto)?,
         };
+        self.save_identity(&identity)?;
+        Ok(identity)
+    }
 
-        if !clauses.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&clauses.join(" AND "));
+    pub fn save_identity(&self, identity: &LocalIdentity) -> Result<()> {
+        let probe = sign_digest("probe", &identity.keypair).map_err(StoreError::Crypto)?;
+        if !verify_digest_signature("probe", &probe).map_err(StoreError::Crypto)? {
+            return invalid("the private and public halves of this key don't match");
         }
-        if fts_expr.is_some() {
-            sql.push_str(" ORDER BY bm25(units_fts) ASC, u.created_at ASC, u.id ASC");
-        } else {
-            sql.push_str(" ORDER BY u.created_at ASC, u.id ASC");
-        }
-
-        if let Some(limit) = filter.limit {
-            sql.push_str(" LIMIT ?");
-            bind_values.push(SqlValue::Integer(limit as i64));
-            if let Some(offset) = filter.offset {
-                sql.push_str(" OFFSET ?");
-                bind_values.push(SqlValue::Integer(offset as i64));
+        let path = self.key_path(&identity.handle);
+        if let Some(existing) = self.local_identity(&identity.handle)? {
+            if existing.keypair.key_id != identity.keypair.key_id {
+                return invalid(format!("\"{}\" already has a different key here", identity.handle));
             }
         }
-
-        let mut stmt = self.conn.prepare(&sql)?;
-        let units = stmt
-            .query_map(rusqlite::params_from_iter(bind_values.iter()), Self::row_to_unit)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(units)
+        write_atomic(&path, &serde_json::to_vec_pretty(identity)?, true)
     }
 
-    /// Indexed SQL + FTS5 query with natural-language stop-word filtering & BM25 fallback.
-    pub fn query(&self, filter: &QueryFilter) -> Result<GraphSnapshot> {
-        let tokens = filter
-            .search
-            .as_deref()
-            .map(Self::extract_search_tokens)
-            .unwrap_or_default();
-
-        let units = if tokens.is_empty() {
-            self.execute_query_units(filter, None)?
-        } else {
-            let and_expr = Self::format_fts_query(&tokens, "AND");
-            let mut found = self.execute_query_units(filter, and_expr.as_deref())?;
-            if found.is_empty() && tokens.len() >= 2 {
-                let or_expr = Self::format_fts_query(&tokens, "OR");
-                found = self.execute_query_units(filter, or_expr.as_deref())?;
-            }
-            found
-        };
-
-        if units.is_empty() {
-            return Ok(GraphSnapshot {
-                units,
-                edges: Vec::new(),
-            });
+    /// Let a key submit commits to this node under a handle.
+    pub fn register_member(&mut self, r: &Registration) -> Result<Member> {
+        let digest = registration_digest(&r.handle, &r.signature.key_id);
+        if !verify_digest_signature(&digest, &r.signature).unwrap_or(false) {
+            return invalid("the registration isn't signed by the key it presents");
         }
-
-        // Fetch only edges whose endpoints are in the returned unit set
-        let placeholders = vec!["?"; units.len()].join(", ");
-        let edge_sql = format!(
-            "SELECT id, content_hash, source_id, target_id, kind, rationale, weight, author, author_kind, created_at
-             FROM edges
-             WHERE source_id IN ({placeholders}) AND target_id IN ({placeholders})
-             ORDER BY created_at ASC, id ASC"
-        );
-        let mut edge_params: Vec<SqlValue> = Vec::with_capacity(units.len() * 2);
-        for u in &units {
-            edge_params.push(SqlValue::Text(u.id.clone()));
+        if r.handle.is_empty() || r.handle.len() > 100 || r.handle.trim() != r.handle || r.handle.chars().any(char::is_control) {
+            return invalid("a handle must be 1–100 characters");
         }
-        for u in &units {
-            edge_params.push(SqlValue::Text(u.id.clone()));
-        }
-
-        let mut edge_stmt = self.conn.prepare(&edge_sql)?;
-        let edges = edge_stmt
-            .query_map(rusqlite::params_from_iter(edge_params.iter()), Self::row_to_edge)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-
-        Ok(GraphSnapshot { units, edges })
-    }
-
-    fn get_unit(&self, id: &str) -> Result<Option<Unit>> {
-        self.conn
-            .query_row(
-                "SELECT id, content_hash, kind, title, body, status, domain, tags_json, scope,
-                        assumptions_json, forbids_json, criticism_severity, measurements_json,
-                        artifacts_json, sources_json, metadata_json, author, author_kind, version, created_at, updated_at
-                 FROM units WHERE id = ?1",
-                params![id],
-                Self::row_to_unit,
-            )
-            .optional()
-            .map_err(Into::into)
-    }
-
-    /// Targeted indexed lookup for a unit, its 1-hop neighbors, and downstream depends_on lineage.
-    pub fn get_unit_detail(&self, id: &str) -> Result<Option<UnitDetail>> {
-        let Some(unit) = self.get_unit(id)? else {
-            return Ok(None);
-        };
-
-        let mut inc_stmt = self.conn.prepare(
-            "SELECT e.id, e.content_hash, e.source_id, e.target_id, e.kind, e.rationale, e.weight, e.author, e.author_kind, e.created_at,
-                    u.id, u.content_hash, u.kind, u.title, u.body, u.status, u.domain, u.tags_json, u.scope,
-                    u.assumptions_json, u.forbids_json, u.criticism_severity, u.measurements_json,
-                    u.artifacts_json, u.sources_json, u.metadata_json, u.author, u.author_kind, u.version, u.created_at, u.updated_at
-             FROM edges e
-             JOIN units u ON u.id = e.source_id
-             WHERE e.target_id = ?1
-             ORDER BY e.created_at ASC, e.id ASC",
-        )?;
-
-        let incoming = inc_stmt
-            .query_map(params![id], |row| {
-                let edge = Self::row_to_edge(row)?;
-                let src = Unit {
-                    id: row.get(10)?,
-                    content_hash: row.get(11)?,
-                    kind: serde_json::from_value(serde_json::Value::String(row.get(12)?)).unwrap(),
-                    title: row.get(13)?,
-                    body: row.get(14)?,
-                    status: serde_json::from_value(serde_json::Value::String(row.get(15)?)).unwrap(),
-                    domain: row.get(16)?,
-                    tags: serde_json::from_str(&row.get::<_, String>(17)?).unwrap_or_default(),
-                    scope: row.get(18)?,
-                    assumptions: serde_json::from_str(&row.get::<_, String>(19)?).unwrap_or_default(),
-                    forbids: serde_json::from_str(&row.get::<_, String>(20)?).unwrap_or_default(),
-                    criticism_severity: row
-                        .get::<_, Option<String>>(21)?
-                        .and_then(|s| serde_json::from_value(serde_json::Value::String(s)).ok()),
-                    measurements: serde_json::from_str(&row.get::<_, String>(22)?).unwrap_or_default(),
-                    artifacts: serde_json::from_str(&row.get::<_, String>(23)?).unwrap_or_default(),
-                    sources: serde_json::from_str(&row.get::<_, String>(24)?).unwrap_or_default(),
-                    metadata: serde_json::from_str(&row.get::<_, String>(25)?).unwrap_or_default(),
-                    author: row.get(26)?,
-                    author_kind: serde_json::from_value(serde_json::Value::String(row.get(27)?))
-                        .unwrap_or(AuthorKind::Agent),
-                    version: row.get(28)?,
-                    created_at: row.get(29)?,
-                    updated_at: row.get(30)?,
-                };
-                Ok(EdgeWithUnit { edge, unit: src })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-
-        let mut out_stmt = self.conn.prepare(
-            "SELECT e.id, e.content_hash, e.source_id, e.target_id, e.kind, e.rationale, e.weight, e.author, e.author_kind, e.created_at,
-                    u.id, u.content_hash, u.kind, u.title, u.body, u.status, u.domain, u.tags_json, u.scope,
-                    u.assumptions_json, u.forbids_json, u.criticism_severity, u.measurements_json,
-                    u.artifacts_json, u.sources_json, u.metadata_json, u.author, u.author_kind, u.version, u.created_at, u.updated_at
-             FROM edges e
-             JOIN units u ON u.id = e.target_id
-             WHERE e.source_id = ?1
-             ORDER BY e.created_at ASC, e.id ASC",
-        )?;
-
-        let outgoing = out_stmt
-            .query_map(params![id], |row| {
-                let edge = Self::row_to_edge(row)?;
-                let tgt = Unit {
-                    id: row.get(10)?,
-                    content_hash: row.get(11)?,
-                    kind: serde_json::from_value(serde_json::Value::String(row.get(12)?)).unwrap(),
-                    title: row.get(13)?,
-                    body: row.get(14)?,
-                    status: serde_json::from_value(serde_json::Value::String(row.get(15)?)).unwrap(),
-                    domain: row.get(16)?,
-                    tags: serde_json::from_str(&row.get::<_, String>(17)?).unwrap_or_default(),
-                    scope: row.get(18)?,
-                    assumptions: serde_json::from_str(&row.get::<_, String>(19)?).unwrap_or_default(),
-                    forbids: serde_json::from_str(&row.get::<_, String>(20)?).unwrap_or_default(),
-                    criticism_severity: row
-                        .get::<_, Option<String>>(21)?
-                        .and_then(|s| serde_json::from_value(serde_json::Value::String(s)).ok()),
-                    measurements: serde_json::from_str(&row.get::<_, String>(22)?).unwrap_or_default(),
-                    artifacts: serde_json::from_str(&row.get::<_, String>(23)?).unwrap_or_default(),
-                    sources: serde_json::from_str(&row.get::<_, String>(24)?).unwrap_or_default(),
-                    metadata: serde_json::from_str(&row.get::<_, String>(25)?).unwrap_or_default(),
-                    author: row.get(26)?,
-                    author_kind: serde_json::from_value(serde_json::Value::String(row.get(27)?))
-                        .unwrap_or(AuthorKind::Agent),
-                    version: row.get(28)?,
-                    created_at: row.get(29)?,
-                    updated_at: row.get(30)?,
-                };
-                Ok(EdgeWithUnit { edge, unit: tgt })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-
-        // Indexed BFS for downstream depends_on lineage
-        let mut visited = BTreeSet::new();
-        visited.insert(id.to_string());
-        let mut queue = VecDeque::new();
-        queue.push_back(id.to_string());
-        let mut downstream_dependents = Vec::new();
-        let mut dep_stmt = self
-            .conn
-            .prepare("SELECT source_id FROM edges WHERE target_id = ?1 AND kind = 'depends_on'")?;
-
-        while let Some(curr) = queue.pop_front() {
-            let dep_ids = dep_stmt
-                .query_map(params![curr], |r| r.get::<_, String>(0))?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            for dep_id in dep_ids {
-                if visited.insert(dep_id.clone()) {
-                    if let Some(dep_unit) = self.get_unit(&dep_id)? {
-                        downstream_dependents.push(dep_unit);
-                        queue.push_back(dep_id);
-                    }
-                }
-            }
-        }
-
-        Ok(Some(UnitDetail {
-            unit,
-            incoming,
-            outgoing,
-            downstream_dependents,
-        }))
-    }
-
-    pub fn validate_diff(&self, proposal: &DiffProposal) -> Result<ValidationResult> {
-        let snap = self.snapshot()?;
-        let policies = self.list_domain_policies()?;
-        Ok(validate_proposal_with_policies(&snap, proposal, &policies))
-    }
-
-    pub fn commit_diff(&mut self, proposal: &DiffProposal) -> Result<CommitOutcome> {
-        let local_handle = self
-            .get_contributor(&proposal.author)?
-            .map(|c| c.handle);
-        self.commit_diff_as(proposal, local_handle.as_deref())
-    }
-
-    pub fn commit_diff_as(
-        &mut self,
-        proposal: &DiffProposal,
-        contributor_handle: Option<&str>,
-    ) -> Result<CommitOutcome> {
-        if let Some(handle) = contributor_handle {
-            let mut attributed = proposal.clone();
-            if let Some(rec) = self.get_contributor(handle)? {
-                attributed.author = rec.handle;
-                attributed.author_kind = rec.author_kind;
+        self.reload_config()?;
+        if let Some(m) = self.config.members.iter().find(|m| m.handle.eq_ignore_ascii_case(&r.handle)) {
+            return if m.key_id == r.signature.key_id {
+                Ok(m.clone())
             } else {
-                attributed.author = handle.to_string();
-            }
-            let key_name = Self::contributor_key_name(&attributed.author);
-            let kp = if self.keys_dir.join(format!("{key_name}.ml-dsa-65.json")).exists() {
-                self.load_keypair(&key_name)?
-            } else {
-                self.ensure_default_keypair()?
+                invalid(format!("the handle \"{}\" is taken on this node", r.handle))
             };
-            self.commit_diff_with_key(&attributed, Some(&kp))
-        } else {
-            let kp = self.ensure_default_keypair()?;
-            self.commit_diff_with_key(proposal, Some(&kp))
         }
+        // Someone may already have published here under this name with another key.
+        let taken: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT author_key FROM commits WHERE author = ?1 COLLATE NOCASE AND author_key != ?2 LIMIT 1",
+                params![r.handle, r.signature.key_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if taken.is_some() {
+            return invalid(format!("the handle \"{}\" already belongs to another key in this graph", r.handle));
+        }
+        let member = Member {
+            handle: r.handle.clone(),
+            key_id: r.signature.key_id.clone(),
+            author_kind: r.author_kind,
+            registered_at: now(),
+        };
+        let added = member.clone();
+        self.update_config(move |c| c.members.push(added))?;
+        Ok(member)
     }
 
-    pub fn commit_diff_with_key(
-        &mut self,
-        proposal: &DiffProposal,
-        signing_key: Option<&PqKeypair>,
-    ) -> Result<CommitOutcome> {
-        let snap = self.snapshot()?;
-        let policies = self.list_domain_policies()?;
-        let validation = validate_proposal_with_policies(&snap, proposal, &policies);
-        if !validation.valid {
-            return Ok(CommitOutcome {
-                ok: false,
-                commit: None,
-                validation,
-            });
-        }
-
-        let parents: Vec<String> = match self.head()? {
-            Some(h) => vec![h],
-            None => Vec::new(),
-        };
-        let now = Utc::now().to_rfc3339();
-        let mut commit = DiffCommit {
-            id: String::new(),
-            parents,
-            author: proposal.author.clone(),
-            author_kind: proposal.author_kind,
-            message: proposal.message.clone(),
-            operations: validation.resolved_operations.clone(),
-            warnings: validation.warnings.clone(),
-            created_at: now,
-            signature: None,
-        };
-        commit.id = hash_commit_payload(&commit);
-        if let Some(kp) = signing_key {
-            commit.signature = Some(sign_digest(&commit.id, kp).map_err(StoreError::Crypto)?);
-        }
-
-        self.apply_verified_commit(&commit, &snap.units)?;
-
-        Ok(CommitOutcome {
-            ok: true,
-            commit: Some(commit),
-            validation,
-        })
-    }
-
-    fn apply_verified_commit(&mut self, commit: &DiffCommit, existing_units: &[Unit]) -> Result<()> {
-        let mut unit_map: BTreeMap<String, Unit> = existing_units
-            .iter()
-            .cloned()
-            .map(|u| (u.id.clone(), u))
-            .collect();
-        let mut mutated_units = Vec::new();
-        let mut added_edges = Vec::new();
-        let mut removed_edge_ids = Vec::new();
-
-        for op in &commit.operations {
-            match op {
-                DiffOp::AddUnit {
-                    id,
-                    kind,
-                    title,
-                    body,
-                    status,
-                    domain,
-                    tags,
-                    scope,
-                    assumptions,
-                    forbids,
-                    criticism_severity,
-                    measurements,
-                    artifacts,
-                    sources,
-                    metadata,
-                } => {
-                    let assigned_id = id.clone().ok_or_else(|| {
-                        StoreError::Corrupted("resolved AddUnit missing id".to_string())
-                    })?;
-                    let mut unit = Unit {
-                        id: assigned_id.clone(),
-                        content_hash: String::new(),
-                        kind: *kind,
-                        title: title.clone(),
-                        body: body.clone(),
-                        status: status.unwrap_or(UnitStatus::Active),
-                        domain: domain.clone(),
-                        tags: tags.clone(),
-                        scope: scope.clone(),
-                        assumptions: assumptions.clone(),
-                        forbids: forbids.clone(),
-                        criticism_severity: *criticism_severity,
-                        measurements: measurements.clone(),
-                        artifacts: artifacts.clone(),
-                        sources: sources.clone(),
-                        metadata: metadata.clone(),
-                        author: commit.author.clone(),
-                        author_kind: commit.author_kind,
-                        version: 1,
-                        created_at: commit.created_at.clone(),
-                        updated_at: commit.created_at.clone(),
-                    };
-                    unit.content_hash = hash_unit_payload(&unit);
-                    self.write_object(&unit.content_hash, &StoredObject::Unit(unit.clone()))?;
-                    unit_map.insert(assigned_id, unit.clone());
-                    mutated_units.push((true, unit));
-                }
-                DiffOp::UpdateUnit {
-                    id,
-                    title,
-                    body,
-                    status,
-                    domain,
-                    tags,
-                    scope,
-                    assumptions,
-                    forbids,
-                    criticism_severity,
-                    measurements,
-                    artifacts,
-                    sources,
-                    metadata,
-                } => {
-                    let mut unit = unit_map.get(id).cloned().ok_or_else(|| {
-                        StoreError::Corrupted(format!("missing unit {id} during commit"))
-                    })?;
-                    if let Some(t) = title {
-                        unit.title = t.clone();
-                    }
-                    if let Some(b) = body {
-                        unit.body = b.clone();
-                    }
-                    if let Some(s) = status {
-                        unit.status = *s;
-                    }
-                    if let Some(d) = domain {
-                        unit.domain = d.clone();
-                    }
-                    if let Some(tg) = tags {
-                        unit.tags = tg.clone();
-                    }
-                    if let Some(sc) = scope {
-                        unit.scope = Some(sc.clone());
-                    }
-                    if let Some(a) = assumptions {
-                        unit.assumptions = a.clone();
-                    }
-                    if let Some(f) = forbids {
-                        unit.forbids = f.clone();
-                    }
-                    if let Some(cs) = criticism_severity {
-                        unit.criticism_severity = Some(*cs);
-                    }
-                    if let Some(m) = measurements {
-                        unit.measurements = m.clone();
-                    }
-                    if let Some(art) = artifacts {
-                        unit.artifacts = art.clone();
-                    }
-                    if let Some(src) = sources {
-                        unit.sources = src.clone();
-                    }
-                    if let Some(meta) = metadata {
-                        unit.metadata = meta.clone();
-                    }
-                    unit.version += 1;
-                    unit.updated_at = commit.created_at.clone();
-                    unit.content_hash = hash_unit_payload(&unit);
-                    self.write_object(&unit.content_hash, &StoredObject::Unit(unit.clone()))?;
-                    unit_map.insert(id.clone(), unit.clone());
-                    mutated_units.push((false, unit));
-                }
-                DiffOp::AddEdge {
-                    id,
-                    source_id,
-                    target_id,
-                    kind,
-                    rationale,
-                    weight,
-                } => {
-                    let assigned_id = id.clone().ok_or_else(|| {
-                        StoreError::Corrupted("resolved AddEdge missing id".to_string())
-                    })?;
-                    let mut edge = Edge {
-                        id: assigned_id,
-                        content_hash: String::new(),
-                        source_id: source_id.clone(),
-                        target_id: target_id.clone(),
-                        kind: *kind,
-                        rationale: rationale.clone(),
-                        weight: *weight,
-                        author: commit.author.clone(),
-                        author_kind: commit.author_kind,
-                        created_at: commit.created_at.clone(),
-                    };
-                    edge.content_hash = hash_edge_payload(&edge);
-                    self.write_object(&edge.content_hash, &StoredObject::Edge(edge.clone()))?;
-                    added_edges.push(edge);
-                }
-                DiffOp::RemoveEdge { id } => {
-                    removed_edge_ids.push(id.clone());
-                }
-            }
-        }
-
-        self.write_object(&commit.id, &StoredObject::Commit(commit.clone()))?;
-
-        let tx = self.conn.transaction()?;
-        for (is_insert, unit) in &mutated_units {
-            let tags_json = serde_json::to_string(&unit.tags)?;
-            let tags_fts = unit.tags.iter().cloned().collect::<Vec<_>>().join(" ");
-            let assumptions_json = serde_json::to_string(&unit.assumptions)?;
-            let forbids_json = serde_json::to_string(&unit.forbids)?;
-            let measurements_json = serde_json::to_string(&unit.measurements)?;
-            let artifacts_json = serde_json::to_string(&unit.artifacts)?;
-            let sources_json = serde_json::to_string(&unit.sources)?;
-            let sources_fts = Self::format_sources_fts(&unit.sources);
-            let metadata_json = serde_json::to_string(&unit.metadata)?;
-            let crit_sev = unit.criticism_severity.map(|s| s.as_str().to_string());
-
-            if *is_insert {
-                tx.execute(
-                    "INSERT INTO units (
-                        id, content_hash, kind, title, body, status, domain, tags_json, scope,
-                        assumptions_json, forbids_json, criticism_severity, measurements_json,
-                        artifacts_json, sources_json, metadata_json, author, author_kind, version, created_at, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
-                    params![
-                        unit.id,
-                        unit.content_hash,
-                        unit.kind.as_str(),
-                        unit.title,
-                        unit.body,
-                        unit.status.as_str(),
-                        unit.domain,
-                        tags_json,
-                        unit.scope,
-                        assumptions_json,
-                        forbids_json,
-                        crit_sev,
-                        measurements_json,
-                        artifacts_json,
-                        sources_json,
-                        metadata_json,
-                        unit.author,
-                        unit.author_kind.as_str(),
-                        unit.version,
-                        unit.created_at,
-                        unit.updated_at,
-                    ],
-                )?;
-                tx.execute(
-                    "INSERT INTO units_fts (id, title, body, domain, tags, scope, sources) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        unit.id,
-                        unit.title,
-                        unit.body,
-                        unit.domain,
-                        tags_fts,
-                        unit.scope.as_deref().unwrap_or(""),
-                        sources_fts
-                    ],
-                )?;
-            } else {
-                tx.execute(
-                    "UPDATE units SET
-                        content_hash = ?1, title = ?2, body = ?3, status = ?4, domain = ?5,
-                        tags_json = ?6, scope = ?7, assumptions_json = ?8, forbids_json = ?9,
-                        criticism_severity = ?10, measurements_json = ?11, artifacts_json = ?12,
-                        sources_json = ?13, metadata_json = ?14, updated_at = ?15, version = ?16
-                     WHERE id = ?17",
-                    params![
-                        unit.content_hash,
-                        unit.title,
-                        unit.body,
-                        unit.status.as_str(),
-                        unit.domain,
-                        tags_json,
-                        unit.scope,
-                        assumptions_json,
-                        forbids_json,
-                        crit_sev,
-                        measurements_json,
-                        artifacts_json,
-                        sources_json,
-                        metadata_json,
-                        unit.updated_at,
-                        unit.version,
-                        unit.id,
-                    ],
-                )?;
-                tx.execute("DELETE FROM units_fts WHERE id = ?1", params![unit.id])?;
-                tx.execute(
-                    "INSERT INTO units_fts (id, title, body, domain, tags, scope, sources) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        unit.id,
-                        unit.title,
-                        unit.body,
-                        unit.domain,
-                        tags_fts,
-                        unit.scope.as_deref().unwrap_or(""),
-                        sources_fts
-                    ],
-                )?;
-            }
-        }
-
-        for edge in &added_edges {
-            tx.execute(
-                "INSERT INTO edges (
-                    id, content_hash, source_id, target_id, kind, rationale, weight, author, author_kind, created_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    edge.id,
-                    edge.content_hash,
-                    edge.source_id,
-                    edge.target_id,
-                    edge.kind.as_str(),
-                    edge.rationale,
-                    edge.weight,
-                    edge.author,
-                    edge.author_kind.as_str(),
-                    edge.created_at,
-                ],
-            )?;
-        }
-
-        for edge_id in &removed_edge_ids {
-            tx.execute("DELETE FROM edges WHERE id = ?1", params![edge_id])?;
-        }
-
-        let sig_json = commit
-            .signature
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
-
-        tx.execute(
-            "INSERT INTO commits (id, parents_json, author, author_kind, message, operations_json, warnings_json, created_at, signature_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                commit.id,
-                serde_json::to_string(&commit.parents)?,
-                commit.author,
-                commit.author_kind.as_str(),
-                commit.message,
-                serde_json::to_string(&commit.operations)?,
-                serde_json::to_string(&commit.warnings)?,
-                commit.created_at,
-                sig_json,
-            ],
-        )?;
-
-        tx.commit()?;
-        self.write_head_atomic(&commit.id)?;
+    fn reload_config(&mut self) -> Result<()> {
+        self.config = serde_json::from_slice(&fs::read(self.dir.join("config.json"))?)?;
         Ok(())
     }
 
-    pub fn list_commits(&self, limit: usize) -> Result<Vec<DiffCommit>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, parents_json, author, author_kind, message, operations_json, warnings_json, created_at, signature_json
-             FROM commits ORDER BY seq DESC LIMIT ?1",
+    // ── Writing ───────────────────────────────────────────────────────────
+
+    /// Turn a proposal into the exact text its author has to sign.
+    pub fn prepare_commit(&self, proposal: &DiffProposal, key_id: &str) -> Result<ValidationResult> {
+        let (unit_refs, edge_refs) = references(&proposal.operations);
+        let units = index::candidates(&self.conn, "units", &unit_refs)?;
+        let edges = index::candidates(&self.conn, "edges", &edge_refs)?;
+        let heads = index::heads(&self.conn)?;
+        let payload = match prepare(proposal, key_id, heads, &now(), &units, &edges) {
+            Ok(payload) => payload,
+            Err(errors) => return Ok(rejected(errors)),
+        };
+        let mut result = self.check_payload(&payload)?;
+        if result.valid {
+            result.payload = serde_json::to_string(&payload)?;
+        }
+        Ok(result)
+    }
+
+    /// Dry-run a payload against the current graph and this node's policies.
+    fn check_payload(&self, payload: &CommitPayload) -> Result<ValidationResult> {
+        let (units, edges) = index::load_context(&self.conn, &payload.operations)?;
+        let changes = match apply(payload, &units, &edges) {
+            Ok(changes) => changes,
+            Err(errors) => return Ok(rejected(errors)),
+        };
+        let nearby: Vec<Edge> = index::select_json(
+            &self.conn,
+            "SELECT data FROM edges WHERE kind = 'produced' AND target_id IN (SELECT value FROM json_each(?1))",
+            [index::id_list(changes.units.keys())],
         )?;
-        let rows = stmt.query_map(params![limit as i64], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, String>(6)?,
-                row.get::<_, String>(7)?,
-                row.get::<_, Option<String>>(8)?,
-            ))
-        })?;
+        let nearby: BTreeMap<String, Edge> = nearby.into_iter().map(|e| (e.id.clone(), e)).collect();
+        let (errors, warnings) = lint(&changes, &nearby, &self.config.policies);
+        Ok(ValidationResult { valid: errors.is_empty(), errors, warnings, payload: String::new() })
+    }
 
-        let mut commits = Vec::new();
-        for row in rows {
-            let (
-                id,
-                parents_json,
-                author,
-                author_kind_str,
-                message,
-                ops_json,
-                warns_json,
-                created_at,
-                sig_json,
-            ) = row?;
-            let author_kind: AuthorKind =
-                serde_json::from_value(serde_json::Value::String(author_kind_str))?;
-            let signature: Option<PqSignature> = sig_json
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()?;
-            commits.push(DiffCommit {
-                id,
-                parents: serde_json::from_str(&parents_json)?,
-                author,
-                author_kind,
-                message,
-                operations: serde_json::from_str(&ops_json)?,
-                warnings: serde_json::from_str(&warns_json)?,
-                created_at,
-                signature,
-            });
+    /// Accept new signed work. It has to build on the current state, so authors
+    /// always see what they are contradicting before they sign.
+    pub fn submit_commit(&mut self, commit: &SignedCommit) -> Result<CommitOutcome> {
+        let payload = check_commit(commit)?;
+        if self.has_commit(&commit.id)? {
+            return invalid("this commit has already been submitted");
         }
-        Ok(commits)
+        let heads: BTreeSet<String> = index::heads(&self.conn)?.into_iter().collect();
+        if payload.parents.iter().cloned().collect::<BTreeSet<_>>() != heads {
+            return Ok(CommitOutcome { ok: false, commit: None, validation: rejected(vec![stale()]) });
+        }
+        let validation = self.check_payload(&payload)?;
+        if !validation.valid {
+            return Ok(CommitOutcome { ok: false, commit: None, validation });
+        }
+        let report = self.ingest(std::slice::from_ref(commit), Some(&heads))?;
+        if report.is_none() {
+            // Another process committed between the check and the lock.
+            return Ok(CommitOutcome { ok: false, commit: None, validation: rejected(vec![stale()]) });
+        }
+        Ok(CommitOutcome { ok: true, commit: self.get_commit(&commit.id)?, validation })
     }
 
-    pub fn problem_situations(&self) -> Result<Vec<ProblemSituation>> {
-        let snap = self.snapshot()?;
-        Ok(detect_problem_situations(&snap))
-    }
-
-    pub fn explanatory_stats(&self) -> Result<Vec<ExplanatoryStats>> {
-        let snap = self.snapshot()?;
-        Ok(compute_explanatory_stats(&snap))
-    }
-
-    fn load_neighborhood(
-        &self,
-        seed_ids: &[String],
-        hops: usize,
-        max_units: usize,
-    ) -> Result<GraphSnapshot> {
-        let mut visited: BTreeSet<String> = BTreeSet::new();
-        let mut frontier: Vec<String> = Vec::new();
-        for id in seed_ids {
-            if visited.len() >= max_units {
-                break;
+    /// Prepare, sign with the author's key on this machine, and submit.
+    pub fn commit_diff(&mut self, proposal: &DiffProposal) -> Result<CommitOutcome> {
+        let identity = self.ensure_identity(&proposal.author, proposal.author_kind)?;
+        for attempt in 0.. {
+            let validation = self.prepare_commit(proposal, &identity.keypair.key_id)?;
+            if !validation.valid {
+                return Ok(CommitOutcome { ok: false, commit: None, validation });
             }
-            if visited.insert(id.clone()) {
-                frontier.push(id.clone());
+            let commit = sign_payload(&validation.payload, &identity.keypair)?;
+            let outcome = self.submit_commit(&commit)?;
+            let is_stale = outcome.validation.errors.iter().any(|e| e.rule_id == STALE);
+            if !is_stale || attempt >= 5 {
+                return Ok(outcome);
             }
         }
+        unreachable!("the loop returns")
+    }
 
-        for _ in 0..hops.clamp(1, 2) {
-            if frontier.is_empty() || visited.len() >= max_units {
-                break;
-            }
-            let placeholders = vec!["?"; frontier.len()].join(", ");
-            let sql = format!(
-                "SELECT DISTINCT source_id, target_id FROM edges
-                 WHERE source_id IN ({placeholders}) OR target_id IN ({placeholders})"
-            );
-            let mut params_vec: Vec<SqlValue> = Vec::with_capacity(frontier.len() * 2);
-            for id in &frontier {
-                params_vec.push(SqlValue::Text(id.clone()));
-            }
-            for id in &frontier {
-                params_vec.push(SqlValue::Text(id.clone()));
-            }
-            let mut stmt = self.conn.prepare(&sql)?;
-            let pairs = stmt
-                .query_map(rusqlite::params_from_iter(params_vec.iter()), |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-
-            let mut next_frontier = Vec::new();
-            for (src, tgt) in pairs {
-                for candidate in [src, tgt] {
-                    if visited.len() >= max_units {
-                        break;
-                    }
-                    if visited.insert(candidate.clone()) {
-                        next_frontier.push(candidate);
-                    }
+    /// Add verified commits to the log and update the index in one transaction.
+    /// Returns `None` if `expected_heads` no longer holds.
+    fn ingest(&mut self, commits: &[SignedCommit], expected_heads: Option<&BTreeSet<String>>) -> Result<Option<Vec<String>>> {
+        // Another process may have changed whom this node trusts.
+        self.reload_config()?;
+        let commits_dir = self.dir.join("commits");
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut heads: BTreeSet<String> = index::heads(&tx)?.into_iter().collect();
+        if expected_heads.is_some_and(|expected| *expected != heads) {
+            return Ok(None);
+        }
+        let mut written = Vec::new();
+        let result = (|| -> Result<Vec<String>> {
+            let received_at = now();
+            let mut linear = true;
+            for commit in commits {
+                let parents = index::parents_of(&commit.payload)?;
+                // A commit that has seen every head comes last in any order.
+                linear &= heads.is_subset(&parents);
+                for p in &parents {
+                    heads.remove(p);
                 }
+                heads.insert(commit.id.clone());
+                log_commit(&tx, commit, &received_at)?;
+                let path = hash_dir(&commits_dir, &commit.id);
+                let stored = StoredCommit { received_at: received_at.clone(), commit: commit.clone() };
+                written.push(path.clone());
+                write_atomic(&path, &serde_json::to_vec(&stored)?, false)?;
             }
-            frontier = next_frontier;
-        }
-
-        if visited.is_empty() {
-            return Ok(GraphSnapshot {
-                units: Vec::new(),
-                edges: Vec::new(),
-            });
-        }
-
-        let ids: Vec<String> = visited.into_iter().collect();
-        let placeholders = vec!["?"; ids.len()].join(", ");
-        let unit_sql = format!(
-            "SELECT id, content_hash, kind, title, body, status, domain, tags_json, scope,
-                    assumptions_json, forbids_json, criticism_severity, measurements_json,
-                    artifacts_json, sources_json, metadata_json, author, author_kind, version, created_at, updated_at
-             FROM units WHERE id IN ({placeholders}) ORDER BY created_at ASC, id ASC"
-        );
-        let unit_params: Vec<SqlValue> = ids.iter().cloned().map(SqlValue::Text).collect();
-        let mut unit_stmt = self.conn.prepare(&unit_sql)?;
-        let units = unit_stmt
-            .query_map(rusqlite::params_from_iter(unit_params.iter()), Self::row_to_unit)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-
-        let edge_sql = format!(
-            "SELECT id, content_hash, source_id, target_id, kind, rationale, weight, author, author_kind, created_at
-             FROM edges
-             WHERE source_id IN ({placeholders}) AND target_id IN ({placeholders})
-             ORDER BY created_at ASC, id ASC"
-        );
-        let mut edge_params: Vec<SqlValue> = Vec::with_capacity(ids.len() * 2);
-        for id in &ids {
-            edge_params.push(SqlValue::Text(id.clone()));
-        }
-        for id in &ids {
-            edge_params.push(SqlValue::Text(id.clone()));
-        }
-        let mut edge_stmt = self.conn.prepare(&edge_sql)?;
-        let edges = edge_stmt
-            .query_map(rusqlite::params_from_iter(edge_params.iter()), Self::row_to_edge)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-
-        Ok(GraphSnapshot { units, edges })
-    }
-
-    /// Compile a category-free dynamic brief around a search query or focal unit's 1–2 hop subgraph.
-    pub fn brief(
-        &self,
-        query: Option<&str>,
-        unit_id: Option<&str>,
-        hops: usize,
-    ) -> Result<TopicBrief> {
-        let clean_unit = unit_id.map(str::trim).filter(|s| !s.is_empty());
-        let clean_query = query.map(str::trim).filter(|s| !s.is_empty());
-
-        let (seed_ids, label, focus): (Vec<String>, String, Option<&str>) =
-            if let Some(uid) = clean_unit {
-                let Some(u) = self.get_unit(uid)? else {
-                    return Ok(build_topic_brief(
-                        &GraphSnapshot::default(),
-                        &[],
-                        uid,
-                        None,
-                    ));
-                };
-                (vec![u.id.clone()], u.title.clone(), Some(uid))
-            } else if let Some(q) = clean_query {
-                let matched = self.query(&QueryFilter {
-                    kind: None,
-                    status: None,
-                    domain: None,
-                    search: Some(q.to_string()),
-                    limit: Some(12),
-                    offset: None,
-                })?;
-                let seeds: Vec<String> = matched.units.into_iter().map(|u| u.id).collect();
-                if seeds.is_empty() {
-                    return Ok(build_topic_brief(&GraphSnapshot::default(), &[], q, None));
+            if linear {
+                let mut touched = index::Touched::default();
+                for commit in commits {
+                    index::replay_commit(&tx, &commit.id, &commit.payload, &mut touched)?;
                 }
-                (seeds, q.to_string(), None)
+                index::derive(&tx, &self.config, &touched)?;
             } else {
-                return Ok(build_topic_brief(
-                    &GraphSnapshot::default(),
-                    &[],
-                    "Knowledge Frontier",
-                    None,
-                ));
-            };
-
-        let subgraph = self.load_neighborhood(&seed_ids, hops.clamp(1, 2), 80)?;
-        Ok(build_topic_brief(&subgraph, &seed_ids, &label, focus))
-    }
-
-    fn normalize_source_id(raw: &str) -> String {
-        let mut s = raw.trim().to_ascii_lowercase();
-        for prefix in [
-            "https://arxiv.org/abs/",
-            "http://arxiv.org/abs/",
-            "https://arxiv.org/pdf/",
-            "http://arxiv.org/pdf/",
-            "https://doi.org/",
-            "http://doi.org/",
-            "https://dx.doi.org/",
-            "http://dx.doi.org/",
-            "arxiv:",
-            "doi:",
-            "zenodo:",
-            "github:",
-        ] {
-            if let Some(rest) = s.strip_prefix(prefix) {
-                s = rest.to_string();
+                index::replay_all(&tx, &self.config)?;
+            }
+            tx.execute("DELETE FROM heads", [])?;
+            for head in &heads {
+                tx.execute("INSERT INTO heads (id) VALUES (?1)", [head])?;
+            }
+            let ids: Vec<&String> = commits.iter().map(|c| &c.id).collect();
+            index::strings(
+                &tx,
+                "SELECT id FROM commits WHERE not_applied IS NOT NULL AND id IN (SELECT value FROM json_each(?1))",
+                [index::id_list(ids)],
+            )
+        })()
+        .and_then(|not_applied| {
+            tx.commit()?;
+            Ok(not_applied)
+        });
+        if result.is_err() {
+            for path in written {
+                let _ = fs::remove_file(path);
             }
         }
-        if let Some(rest) = s.strip_suffix(".pdf") {
-            s = rest.to_string();
-        }
-        let s = s.trim_end_matches('/').trim().to_string();
-        // Strip arXiv version suffix like 2307.12008v2 -> 2307.12008
-        if let Some(pos) = s.rfind('v') {
-            let base = &s[..pos];
-            let ver = &s[pos + 1..];
-            if !ver.is_empty()
-                && ver.chars().all(|c| c.is_ascii_digit())
-                && base.contains('.')
-                && base
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || c == '.')
-            {
-                return base.to_string();
-            }
-        }
-        s
+        result.map(Some)
     }
 
-    /// Look up all units citing an external paper/source (arXiv ID, DOI, URL) and compile a live brief.
-    pub fn lookup_source(&self, raw_id: &str, hops: usize) -> Result<TopicBrief> {
-        let norm = Self::normalize_source_id(raw_id);
-        if norm.is_empty() {
-            return Ok(build_topic_brief(
-                &GraphSnapshot::default(),
-                &[],
-                "Source Lookup",
-                None,
-            ));
-        }
+    // ── Blobs ─────────────────────────────────────────────────────────────
 
+    pub fn put_blob(&self, bytes: &[u8]) -> Result<String> {
+        if bytes.len() > MAX_BLOB_BYTES {
+            return invalid(format!("files over {} MB can't be stored here. Deposit the file in a data repository and link it.", MAX_BLOB_BYTES / 1024 / 1024));
+        }
+        let hash = blake3::hash(bytes).to_hex().to_string();
+        let path = hash_dir(&self.dir.join("blobs"), &hash);
+        if !path.exists() {
+            write_atomic(&path, bytes, false)?;
+        }
+        Ok(hash)
+    }
+
+    pub fn get_blob(&self, hash: &str) -> Result<Option<Vec<u8>>> {
+        if !is_blake3_hex(hash) {
+            return invalid("not a BLAKE3 digest");
+        }
+        let path = hash_dir(&self.dir.join("blobs"), hash);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let bytes = fs::read(path)?;
+        if blake3::hash(&bytes).to_hex().as_str() != hash {
+            return Err(StoreError::Corrupted(format!("blob {hash} has been altered")));
+        }
+        Ok(Some(bytes))
+    }
+
+    // ── Exchange between nodes ────────────────────────────────────────────
+
+    /// One page of the log, oldest first. Follow `next` until it is absent.
+    pub fn export_bundle(&self, since: Option<&str>, limit: usize) -> Result<SyncBundle> {
+        let after: i64 = match since {
+            None => 0,
+            Some(id) => self
+                .conn
+                .query_row("SELECT seq FROM commits WHERE id = ?1", [id], |r| r.get(0))
+                .optional()?
+                .ok_or_else(|| StoreError::Invalid(format!("unknown commit {id}")))?,
+        };
+        let limit = limit.clamp(1, 1000);
         let mut stmt = self
             .conn
-            .prepare("SELECT id, sources_json FROM units WHERE sources_json != '[]'")?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-
-        let mut seed_ids = Vec::new();
-        let mut matched_label: Option<String> = None;
-
-        for (unit_id, sources_json) in rows {
-            let sources: Vec<SourceRef> = serde_json::from_str(&sources_json).unwrap_or_default();
-            let hit = sources.iter().find(|s| {
-                let s_norm = Self::normalize_source_id(&s.id);
-                let combined = format!("{}:{}", s.scheme.to_ascii_lowercase(), s_norm);
-                s_norm == norm
-                    || combined == raw_id.trim().to_ascii_lowercase()
-                    || s.id.eq_ignore_ascii_case(raw_id.trim())
-                    || (norm.len() >= 6 && s_norm.contains(&norm))
-            });
-            if let Some(src) = hit {
-                seed_ids.push(unit_id);
-                if matched_label.is_none() {
-                    matched_label = Some(format!("{}:{}", src.scheme, src.id));
+            .prepare("SELECT id, payload, signature FROM commits WHERE seq > ?1 ORDER BY seq LIMIT ?2")?;
+        let rows = stmt.query_map(params![after, limit as i64 + 1], |r| {
+            Ok(SignedCommit { id: r.get(0)?, payload: r.get(1)?, signature: index::json_column(r, 2)? })
+        })?;
+        let mut bundle = SyncBundle::default();
+        let mut blob_bytes = 0;
+        let mut included = BTreeSet::new();
+        for row in rows {
+            // Always make progress, even past one commit with very large files.
+            if bundle.commits.len() >= limit || blob_bytes > MAX_BLOB_BYTES {
+                bundle.next = bundle.commits.last().map(|c: &SignedCommit| c.id.clone());
+                break;
+            }
+            let commit = row?;
+            let payload = parse_payload(&commit.payload).map_err(|e| StoreError::Corrupted(index::describe(&e)))?;
+            for hash in blob_refs(&payload) {
+                if included.insert(hash.clone()) {
+                    if let Some(bytes) = self.get_blob(&hash)? {
+                        blob_bytes += bytes.len();
+                        bundle.blobs.push(Blob { hex: hex(&bytes), blake3: hash });
+                    }
                 }
             }
+            bundle.commits.push(commit);
         }
-
-        let label = matched_label.unwrap_or_else(|| raw_id.trim().to_string());
-        if seed_ids.is_empty() {
-            return Ok(build_topic_brief(&GraphSnapshot::default(), &[], &label, None));
-        }
-        let subgraph = self.load_neighborhood(&seed_ids, hops.clamp(1, 2), 80)?;
-        Ok(build_topic_brief(&subgraph, &seed_ids, &label, None))
+        Ok(bundle)
     }
 
-    pub fn frontier(&self, limit: usize) -> Result<FrontierSnapshot> {
-        let snap = self.snapshot()?;
-        let cap = limit.clamp(1, 50);
-        let recent_commits = self.list_commits(cap)?;
-        let total_commits: usize =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM commits", [], |r| r.get(0))?;
-        Ok(build_frontier(&snap, recent_commits, total_commits, cap))
-    }
-
-    pub fn dossier(&self, domain: &str) -> Result<DomainDossier> {
-        let snap = self.snapshot()?;
-        Ok(build_domain_dossier(&snap, domain))
-    }
-
-    /// Export chronological commits and current graph state for federated sync.
-    pub fn export_bundle(&self, since_commit: Option<&str>) -> Result<SyncBundle> {
-        let mut all_commits = self.list_commits(10_000)?;
-        all_commits.reverse(); // chronological order
-
-        let commits = if let Some(anchor) = since_commit {
-            if let Some(pos) = all_commits.iter().position(|c| c.id == anchor) {
-                all_commits[pos + 1..].to_vec()
-            } else {
-                all_commits
-            }
-        } else {
-            all_commits
-        };
-
-        let snap = self.snapshot()?;
-        Ok(SyncBundle {
-            commits,
-            units: snap.units,
-            edges: snap.edges,
-        })
-    }
-
-    /// Verify BLAKE3 hashes and ML-DSA-65 signatures of incoming commits and replay idempotently.
+    /// Merge another node's commits. Every one is checked first, and one bad
+    /// commit rejects the bundle.
     pub fn import_bundle(&mut self, bundle: &SyncBundle) -> Result<SyncImportReport> {
-        let mut imported_commits = 0usize;
-        let mut skipped_commits = 0usize;
-
+        let mut new = Vec::new();
+        let mut seen = BTreeSet::new();
         for commit in &bundle.commits {
-            let exists: Option<String> = self
-                .conn
-                .query_row("SELECT id FROM commits WHERE id = ?1", params![commit.id], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            if exists.is_some() {
-                skipped_commits += 1;
+            if self.has_commit(&commit.id)? || seen.contains(&commit.id) {
                 continue;
             }
-
-            let recomputed = hash_commit_payload(commit);
-            if recomputed != commit.id {
-                return Err(StoreError::Corrupted(format!(
-                    "Incoming commit {} failed BLAKE3 hash check (recomputed {})",
-                    commit.id, recomputed
-                )));
-            }
-            if let Some(sig) = &commit.signature {
-                let ok = verify_digest_signature(&commit.id, sig).map_err(StoreError::Crypto)?;
-                if !ok {
-                    return Err(StoreError::Crypto(format!(
-                        "Incoming commit {} failed ML-DSA-65 post-quantum signature check",
-                        commit.id
-                    )));
+            let payload = check_commit(commit)?;
+            for parent in &payload.parents {
+                if !seen.contains(parent) && !self.has_commit(parent)? {
+                    return invalid(format!("commit {} builds on {parent}, which is not here. Import earlier pages first", commit.id));
                 }
             }
-
-            let snap = self.snapshot()?;
-            let mut commit_to_apply = commit.clone();
-            // Record current local HEAD as an additional merge parent if diverging
-            if let Some(local_head) = self.head()? {
-                if !commit_to_apply.parents.contains(&local_head)
-                    && !commit_to_apply.parents.is_empty()
-                {
-                    commit_to_apply.parents.push(local_head);
-                }
-            }
-            // Note: keep original commit id/signature intact on disk if exact replay
-            self.apply_verified_commit(commit, &snap.units)?;
-            imported_commits += 1;
+            seen.insert(commit.id.clone());
+            new.push(commit.clone());
         }
-
+        let mut blobs = Vec::new();
+        for blob in &bundle.blobs {
+            let bytes = unhex(&blob.hex).ok_or_else(|| StoreError::Invalid("a blob isn't valid hex".into()))?;
+            if blake3::hash(&bytes).to_hex().as_str() != blob.blake3 {
+                return invalid(format!("blob {} doesn't match its hash", blob.blake3));
+            }
+            blobs.push(bytes);
+        }
+        for bytes in &blobs {
+            self.put_blob(bytes)?;
+        }
+        let not_applied = if new.is_empty() { Vec::new() } else { self.ingest(&new, None)?.unwrap_or_default() };
         Ok(SyncImportReport {
             ok: true,
-            imported_commits,
-            skipped_commits,
-            new_head: self.head()?,
+            imported_commits: new.len(),
+            skipped_commits: bundle.commits.len() - new.len(),
+            imported_blobs: blobs.len(),
+            not_applied,
+            heads: self.heads()?,
         })
     }
 
+    // ── Integrity ─────────────────────────────────────────────────────────
+
+    /// Recreate the index from the signed commits on disk.
+    pub fn rebuild(&mut self) -> Result<usize> {
+        let commits_dir = self.dir.join("commits");
+        let mut commits = BTreeMap::new();
+        for id in list_hashed(&commits_dir)? {
+            let stored: StoredCommit = serde_json::from_slice(&fs::read(hash_dir(&commits_dir, &id))?)?;
+            check_commit(&stored.commit)?;
+            if stored.commit.id != id {
+                return Err(StoreError::Corrupted(format!("commit file {id} holds another commit")));
+            }
+            commits.insert(id, stored);
+        }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM commits", [])?;
+        load_log(&tx, commits.values())?;
+        index::replay_all(&tx, &self.config)?;
+        tx.commit()?;
+        Ok(commits.len())
+    }
+
+    /// Check every signature and file, then replay the log from nothing and
+    /// compare the result with the index people are reading from.
     pub fn verify_integrity(&self) -> Result<IntegrityReport> {
-        let head = self.head()?;
         let mut errors = Vec::new();
-        let mut commits_verified = 0usize;
-        let mut signatures_verified = 0usize;
-        let mut objects_verified = 0usize;
-        let mut visited_commits = BTreeSet::new();
-
-        // BFS across the full multi-parent Merkle DAG from HEAD
-        let mut queue = VecDeque::new();
-        if let Some(h) = &head {
-            queue.push_back(h.clone());
+        let commits_dir = self.dir.join("commits");
+        let on_disk = list_hashed(&commits_dir)?;
+        let indexed: BTreeSet<String> = index::strings(&self.conn, "SELECT id FROM commits", [])?.into_iter().collect();
+        for id in indexed.difference(&on_disk) {
+            errors.push(format!("commit {id} is in the index but its file is missing"));
+        }
+        for id in on_disk.difference(&indexed) {
+            errors.push(format!("commit {id} is on disk but not in the index. Run `scios rebuild`"));
+        }
+        let mut good = Vec::new();
+        let mut blobs = BTreeSet::new();
+        for id in &on_disk {
+            let checked = fs::read(hash_dir(&commits_dir, id))
+                .map_err(StoreError::from)
+                .and_then(|bytes| Ok(serde_json::from_slice::<StoredCommit>(&bytes)?))
+                .and_then(|stored| {
+                    if stored.commit.id != *id {
+                        return invalid(format!("commit file {id} holds another commit"));
+                    }
+                    Ok((check_commit(&stored.commit)?, stored))
+                });
+            match checked {
+                Ok((payload, stored)) => {
+                    blobs.extend(blob_refs(&payload));
+                    good.push(stored);
+                }
+                Err(e) => errors.push(e.to_string()),
+            }
+        }
+        let have = list_hashed(&self.dir.join("blobs"))?;
+        for hash in &have {
+            if let Err(e) = self.get_blob(hash) {
+                errors.push(e.to_string());
+            }
         }
 
-        while let Some(commit_hash) = queue.pop_front() {
-            if !visited_commits.insert(commit_hash.clone()) {
-                continue;
-            }
-            match self.read_object(&commit_hash) {
-                Ok(StoredObject::Commit(commit)) => {
-                    let recomputed = hash_commit_payload(&commit);
-                    if recomputed != commit_hash || commit.id != commit_hash {
-                        errors.push(format!(
-                            "Commit tamper detected: stored {commit_hash}, recomputed {recomputed}"
-                        ));
-                    } else {
-                        commits_verified += 1;
-                        objects_verified += 1;
-                    }
-
-                    if let Some(sig) = &commit.signature {
-                        match verify_digest_signature(&commit.id, sig) {
-                            Ok(true) => signatures_verified += 1,
-                            Ok(false) => errors.push(format!(
-                                "Post-quantum ML-DSA-65 signature invalid on commit {commit_hash}"
-                            )),
-                            Err(e) => errors.push(format!(
-                                "Signature verification error on commit {commit_hash}: {e}"
-                            )),
+        let fresh = Connection::open_in_memory()?;
+        fresh.execute_batch(index::SCHEMA)?;
+        let mut replayed = 0;
+        let tx = fresh.unchecked_transaction()?;
+        load_log(&tx, good.iter())?;
+        match index::replay_all(&tx, &self.config) {
+            Err(e) => errors.push(e.to_string()),
+            Ok(()) => {
+                for (name, sql) in [
+                    ("unit", "SELECT id, data FROM units"),
+                    ("link", "SELECT id, data FROM edges"),
+                    ("profile", "SELECT key_id, data FROM profiles"),
+                    ("vouch", "SELECT from_key || ' ' || to_key, statement FROM vouches"),
+                    ("commit", "SELECT id, author_key || coalesce(not_applied, '') || payload FROM commits"),
+                    ("head", "SELECT id, id FROM heads"),
+                ] {
+                    let (expected, actual) = (table_map(&tx, sql)?, table_map(&self.conn, sql)?);
+                    replayed += if matches!(name, "unit" | "link") { expected.len() } else { 0 };
+                    let ids: BTreeSet<&String> = expected.keys().chain(actual.keys()).collect();
+                    for id in ids {
+                        if expected.get(id) != actual.get(id) {
+                            errors.push(format!("{name} {id} in the index doesn't match the signed log. Run `scios rebuild`"));
                         }
                     }
-
-                    let db_msg: Option<String> = self
-                        .conn
-                        .query_row(
-                            "SELECT message FROM commits WHERE id = ?1",
-                            params![commit_hash],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    if db_msg.as_deref() != Some(commit.message.as_str()) {
-                        errors.push(format!(
-                            "SQLite commit index mismatch for commit {commit_hash}"
-                        ));
-                    }
-
-                    for p in &commit.parents {
-                        if !visited_commits.contains(p) {
-                            queue.push_back(p.clone());
-                        }
-                    }
                 }
-                Ok(_) => errors.push(format!("Object {commit_hash} is not a Commit")),
-                Err(e) => errors.push(format!("Missing or unreadable commit {commit_hash}: {e}")),
             }
         }
-
-        let snap = self.snapshot()?;
-        for unit in &snap.units {
-            let expected = hash_unit_payload(unit);
-            if expected != unit.content_hash {
-                errors.push(format!(
-                    "Unit {} SQLite hash mismatch: {} != {}",
-                    unit.id, unit.content_hash, expected
-                ));
-                continue;
-            }
-            match self.read_object(&unit.content_hash) {
-                Ok(StoredObject::Unit(obj_unit)) => {
-                    if hash_unit_payload(&obj_unit) != unit.content_hash {
-                        errors.push(format!(
-                            "Unit object tamper detected for {} ({})",
-                            unit.id, unit.content_hash
-                        ));
-                    } else {
-                        objects_verified += 1;
-                    }
-                }
-                Ok(_) => errors.push(format!("Object {} is not a Unit", unit.content_hash)),
-                Err(e) => errors.push(format!(
-                    "Missing or unreadable unit object {} ({}): {}",
-                    unit.id, unit.content_hash, e
-                )),
-            }
-        }
-
-        for edge in &snap.edges {
-            let expected = hash_edge_payload(edge);
-            if expected != edge.content_hash {
-                errors.push(format!(
-                    "Edge {} SQLite hash mismatch: {} != {}",
-                    edge.id, edge.content_hash, expected
-                ));
-                continue;
-            }
-            match self.read_object(&edge.content_hash) {
-                Ok(StoredObject::Edge(obj_edge)) => {
-                    if hash_edge_payload(&obj_edge) != edge.content_hash {
-                        errors.push(format!(
-                            "Edge object tamper detected for {} ({})",
-                            edge.id, edge.content_hash
-                        ));
-                    } else {
-                        objects_verified += 1;
-                    }
-                }
-                Ok(_) => errors.push(format!("Object {} is not an Edge", edge.content_hash)),
-                Err(e) => errors.push(format!(
-                    "Missing or unreadable edge object {} ({}): {}",
-                    edge.id, edge.content_hash, e
-                )),
-            }
-        }
-
+        errors.truncate(100);
         Ok(IntegrityReport {
             ok: errors.is_empty(),
-            head,
-            commits_verified,
-            signatures_verified,
-            objects_verified,
+            heads: self.heads()?,
+            commits_verified: good.len(),
+            blobs_verified: have.len(),
+            replayed,
+            not_applied: self.count("SELECT count(*) FROM commits WHERE not_applied IS NOT NULL")?,
+            missing_blobs: blobs.difference(&have).cloned().collect(),
             errors,
         })
     }
+
+    /// This node's signed statement of when it first held a commit.
+    pub fn receipt(&self, commit_id: &str) -> Result<Receipt> {
+        let received_at: String = self
+            .conn
+            .query_row("SELECT received_at FROM commits WHERE id = ?1", [commit_id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| StoreError::Invalid(format!("unknown commit {commit_id}")))?;
+        let node = self.ensure_identity(NODE_KEY, AuthorKind::System)?;
+        let signature = sign_digest(&receipt_digest(commit_id, &received_at), &node.keypair).map_err(StoreError::Crypto)?;
+        Ok(Receipt { commit_id: commit_id.to_string(), received_at, signature })
+    }
+
+    fn has_commit(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT 1 FROM commits WHERE id = ?1")?
+            .exists([id])?)
+    }
+}
+
+const STALE: &str = "STALE_PARENTS";
+
+fn stale() -> RuleViolation {
+    RuleViolation {
+        rule_id: STALE.to_string(),
+        severity: RuleSeverity::Error,
+        message: "the graph changed since this was prepared. Prepare and sign it again.".to_string(),
+        target_id: None,
+    }
+}
+
+fn rejected(errors: Vec<RuleViolation>) -> ValidationResult {
+    ValidationResult { valid: false, errors, warnings: Vec::new(), payload: String::new() }
+}
+
+pub fn sign_payload(payload: &str, key: &PqKeypair) -> Result<SignedCommit> {
+    let id = hash_payload(payload);
+    let signature = sign_digest(&id, key).map_err(StoreError::Crypto)?;
+    Ok(SignedCommit { id, payload: payload.to_string(), signature })
+}
+
+fn log_commit(tx: &Transaction, commit: &SignedCommit, received_at: &str) -> Result<()> {
+    let payload = parse_payload(&commit.payload).map_err(|e| StoreError::Invalid(index::describe(&e)))?;
+    tx.prepare_cached(
+        "INSERT INTO commits (id, payload, signature, author, author_key, author_kind, created_at, received_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?
+    .execute(params![
+        commit.id,
+        commit.payload,
+        serde_json::to_string(&commit.signature)?,
+        payload.author,
+        payload.author_key,
+        payload.author_kind.as_str(),
+        payload.created_at,
+        received_at,
+    ])?;
+    Ok(())
+}
+
+/// Load a whole log, parents before children, and set the heads.
+fn load_log<'a>(tx: &Transaction, commits: impl Iterator<Item = &'a StoredCommit>) -> Result<()> {
+    let mut commits: Vec<&StoredCommit> = commits.collect();
+    // Export pages follow `seq`, which must keep parents first. Receipt order
+    // does, except within one bundle, so finish with a topological pass.
+    commits.sort_by(|a, b| a.received_at.cmp(&b.received_at).then(a.commit.id.cmp(&b.commit.id)));
+    let ids: BTreeSet<&String> = commits.iter().map(|c| &c.commit.id).collect();
+    let mut done: BTreeSet<&String> = BTreeSet::new();
+    let mut heads: BTreeSet<&String> = ids.clone();
+    let mut blocked: BTreeMap<String, Vec<(&StoredCommit, BTreeSet<String>)>> = BTreeMap::new();
+    let mut stack: Vec<(&StoredCommit, BTreeSet<String>)> = Vec::new();
+    for commit in commits {
+        let parents = index::parents_of(&commit.commit.payload)?;
+        for p in &parents {
+            heads.remove(p);
+        }
+        stack.push((commit, parents));
+        while let Some((next, mut parents)) = stack.pop() {
+            parents.retain(|p| ids.contains(p) && !done.contains(p));
+            if let Some(p) = parents.first().cloned() {
+                blocked.entry(p).or_default().push((next, parents));
+                continue;
+            }
+            log_commit(tx, &next.commit, &next.received_at)?;
+            done.insert(&next.commit.id);
+            stack.extend(blocked.remove(&next.commit.id).unwrap_or_default());
+        }
+    }
+    tx.execute("DELETE FROM heads", [])?;
+    for head in heads {
+        tx.execute("INSERT INTO heads (id) VALUES (?1)", [head])?;
+    }
+    Ok(())
+}
+
+fn table_map(conn: &Connection, sql: &str) -> Result<BTreeMap<String, String>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+pub fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
 }
 
 #[cfg(test)]

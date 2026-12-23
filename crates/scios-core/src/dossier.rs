@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    ArtifactRef, DiffCommit, Edge, EdgeKind, GraphSnapshot, Measurement, SourceRef, Unit, UnitKind,
-    UnitStatus,
+    ArtifactRef, CommitView, Edge, EdgeKind, EvidenceLevel, GraphSnapshot, Measurement, SourceRef,
+    TrustSummary, Unit, UnitKind, UnitStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,6 +13,8 @@ pub struct DossierUnitRef {
     pub title: String,
     pub kind: UnitKind,
     pub status: UnitStatus,
+    pub evidence: EvidenceLevel,
+    pub author: String,
     pub domain: String,
     pub edge_kind: Option<EdgeKind>,
     pub rationale: Option<String>,
@@ -21,6 +23,9 @@ pub struct DossierUnitRef {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DossierExplanation {
     pub id: String,
+    pub author: String,
+    pub evidence: EvidenceLevel,
+    pub trust: TrustSummary,
     pub title: String,
     pub body: String,
     pub status: UnitStatus,
@@ -38,6 +43,9 @@ pub struct DossierExplanation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DossierFinding {
     pub id: String,
+    pub author: String,
+    pub evidence: EvidenceLevel,
+    pub trust: TrustSummary,
     pub title: String,
     pub body: String,
     pub domain: String,
@@ -56,6 +64,8 @@ pub struct DossierDebate {
     pub target_body: String,
     pub target_status: UnitStatus,
     pub target_domain: String,
+    /// False once every objection has been settled.
+    pub open: bool,
     pub challenges: Vec<DossierUnitRef>,
     pub resolutions: Vec<DossierUnitRef>,
 }
@@ -134,7 +144,7 @@ pub struct FrontierSnapshot {
     pub counts: FrontierCounts,
     pub debates: Vec<DossierDebate>,
     pub open_problems: Vec<FrontierProblem>,
-    pub recent_commits: Vec<DiffCommit>,
+    pub recent_commits: Vec<CommitView>,
     pub emergent_tags: Vec<TagCount>,
 }
 
@@ -152,19 +162,19 @@ fn make_unit_ref(u: &Unit, edge_kind: Option<EdgeKind>, rationale: Option<String
         title: u.title.clone(),
         kind: u.kind,
         status: u.status,
+        evidence: u.evidence,
+        author: u.author.clone(),
         domain: u.domain.clone(),
         edge_kind,
         rationale,
     }
 }
 
-fn build_indexes<'a>(
-    snapshot: &'a GraphSnapshot,
-) -> (
-    BTreeMap<&'a str, &'a Unit>,
-    BTreeMap<&'a str, Vec<&'a Edge>>,
-    BTreeMap<&'a str, Vec<&'a Edge>>,
-) {
+type UnitIndex<'a> = BTreeMap<&'a str, &'a Unit>;
+type EdgeIndex<'a> = BTreeMap<&'a str, Vec<&'a Edge>>;
+
+/// Units by ID, and links by their target and by their source.
+fn build_indexes(snapshot: &GraphSnapshot) -> (UnitIndex<'_>, EdgeIndex<'_>, EdgeIndex<'_>) {
     let unit_map: BTreeMap<&str, &Unit> = snapshot
         .units
         .iter()
@@ -240,6 +250,7 @@ fn collect_debate(
             target_body: u.body.clone(),
             target_status: u.status,
             target_domain: u.domain.clone(),
+            open: u.evidence == EvidenceLevel::Disputed,
             challenges,
             resolutions,
         })
@@ -283,6 +294,9 @@ fn extract_sections(
 
             let exp = DossierExplanation {
                 id: u.id.clone(),
+                author: u.author.clone(),
+                evidence: u.evidence,
+                trust: u.trust.clone(),
                 title: u.title.clone(),
                 body: u.body.clone(),
                 status: u.status,
@@ -346,6 +360,9 @@ fn extract_sections(
 
             findings.push(DossierFinding {
                 id: u.id.clone(),
+                author: u.author.clone(),
+                evidence: u.evidence,
+                trust: u.trust.clone(),
                 title: u.title.clone(),
                 body: u.body.clone(),
                 domain: u.domain.clone(),
@@ -642,10 +659,13 @@ pub fn build_topic_brief(
     }
 }
 
+/// `snapshot` only has to hold the units that could be on the frontier; `totals`
+/// (units, links, commits) and tags describe the whole repository.
 pub fn build_frontier(
     snapshot: &GraphSnapshot,
-    recent_commits: Vec<DiffCommit>,
-    total_commits: usize,
+    recent_commits: Vec<CommitView>,
+    totals: (usize, usize, usize),
+    emergent_tags: Vec<TagCount>,
     limit: usize,
 ) -> FrontierSnapshot {
     let (unit_map, incoming, outgoing) = build_indexes(snapshot);
@@ -655,7 +675,7 @@ pub fn build_frontier(
     let mut open_problems = Vec::new();
 
     for u in &snapshot.units {
-        if let Some(debate) = collect_debate(u, &unit_map, &incoming, true) {
+        if let Some(debate) = collect_debate(u, &unit_map, &incoming, true).filter(|d| d.open) {
             debates.push(debate);
         }
 
@@ -670,16 +690,17 @@ pub fn build_frontier(
                 tags: u.tags.iter().cloned().collect(),
                 measurements: u.measurements.clone(),
             });
-        } else if u.kind == UnitKind::Finding {
+        } else if u.kind == UnitKind::Finding && u.is_live() {
             let has_explanation_link = outgoing
                 .get(u.id.as_str())
                 .map(|edges| {
                     edges.iter().any(|e| {
-                        matches!(e.kind, EdgeKind::Supports | EdgeKind::Challenges)
-                            && unit_map
-                                .get(e.target_id.as_str())
-                                .map(|tgt| tgt.kind == UnitKind::Explanation)
-                                .unwrap_or(false)
+                        // A replication is explained by whatever explains the original.
+                        e.kind == EdgeKind::Replicates
+                            || matches!(e.kind, EdgeKind::Supports | EdgeKind::Challenges)
+                                && unit_map
+                                    .get(e.target_id.as_str())
+                                    .is_some_and(|tgt| tgt.kind == UnitKind::Explanation)
                     })
                 })
                 .unwrap_or(false);
@@ -711,13 +732,11 @@ pub fn build_frontier(
     let total_open_problems = open_problems.len();
     open_problems.truncate(cap);
 
-    let emergent_tags = ranked_tags(&snapshot.units, 12);
-
     FrontierSnapshot {
         counts: FrontierCounts {
-            total_units: snapshot.units.len(),
-            total_edges: snapshot.edges.len(),
-            total_commits,
+            total_units: totals.0,
+            total_edges: totals.1,
+            total_commits: totals.2,
             active_debates: total_active_debates,
             open_problems: total_open_problems,
         },

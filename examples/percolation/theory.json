@@ -1,0 +1,23 @@
+{
+  "author": "example-ana",
+  "author_kind": "human",
+  "message": "One threshold for the square lattice",
+  "operations": [
+    {
+      "op": "add_unit", "id": "threshold-question", "kind": "problem", "domain": "percolation",
+      "title": "At what density do random sites on a square lattice first connect end to end?",
+      "body": "No closed-form answer is known for site percolation on the square lattice, so it has to be measured.",
+      "tags": ["percolation", "monte-carlo"]
+    },
+    {
+      "op": "add_unit", "id": "one-threshold", "kind": "explanation", "domain": "percolation",
+      "title": "Every unbiased measurement of the square lattice gives the same threshold",
+      "body": "The threshold is a property of the lattice. How a program looks for a crossing path can't change it.",
+      "scope": "Site percolation, nearest neighbours, independent random sites",
+      "assumptions": ["The random number generators are good enough for this precision"],
+      "forbids": ["Two estimates of the threshold that differ by more than three standard errors"],
+      "tags": ["percolation", "universality"]
+    },
+    { "op": "add_edge", "source_id": "one-threshold", "target_id": "threshold-question", "kind": "resolves", "rationale": "States what would be measured" }
+  ]
+}

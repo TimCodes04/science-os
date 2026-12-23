@@ -1,745 +1,1002 @@
-mod seed_fixture;
+mod run;
+mod target;
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
+use serde_json::{json, Value};
 
-use scios_core::{AuthorKind, DiffProposal, SyncBundle, UnitKind, UnitStatus};
-use scios_proto::{serve_http, serve_mcp_stdio, serve_unix_daemon, HttpServerConfig};
-use scios_store::{QueryFilter, ScienceStore};
+use scios_core::argument::format_measurement;
+use scios_core::*;
+use scios_proto::{serve_http, serve_mcp_stdio, HttpServerConfig};
+use scios_store::{CommitOutcome, LocalIdentity, Member, QueryFilter, ScienceStore};
+use target::{producing_run, Remote, Target};
+
+pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Parser)]
-#[command(
-    name = "scios",
-    version,
-    about = "science-os: headless post-quantum BLAKE3 + ML-DSA-65 epistemic kernel"
-)]
+#[command(name = "scios", version, about = "science-os: publish, check and build on scientific claims")]
 struct Cli {
-    /// Path to science-os repository root
-    #[arg(long, default_value = ".", global = true)]
+    /// Repository folder
+    #[arg(long, default_value = ".", global = true, env = "SCIOS_REPO")]
     repo: PathBuf,
-
-    /// Emit machine-readable JSON output
+    /// Print JSON
     #[arg(long, global = true)]
     json: bool,
-
     #[command(subcommand)]
-    command: Commands,
+    command: Cmd,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum CliUnitKind {
-    Problem,
-    Procedure,
-    Finding,
-    Explanation,
-    Criticism,
-    Artifact,
+#[derive(clap::Args)]
+struct Author {
+    /// Sign as this identity. Optional if this machine has exactly one
+    #[arg(long = "as", env = "SCIOS_AUTHOR", value_name = "HANDLE")]
+    handle: Option<String>,
 }
 
-impl From<CliUnitKind> for UnitKind {
-    fn from(value: CliUnitKind) -> Self {
-        match value {
-            CliUnitKind::Problem => UnitKind::Problem,
-            CliUnitKind::Procedure => UnitKind::Procedure,
-            CliUnitKind::Finding => UnitKind::Finding,
-            CliUnitKind::Explanation => UnitKind::Explanation,
-            CliUnitKind::Criticism => UnitKind::Criticism,
-            CliUnitKind::Artifact => UnitKind::Artifact,
+#[derive(clap::Args)]
+struct Node {
+    /// Publish to a shared node instead of the local repository
+    #[arg(long, value_name = "URL", env = "SCIOS_NODE")]
+    to: Option<String>,
+}
+
+macro_rules! parser {
+    ($name:ident, $t:ty) => {
+        fn $name(text: &str) -> Result<$t, String> {
+            <$t>::parse(text).ok_or_else(|| {
+                format!("use one of: {}", <$t>::ALL.iter().map(|v| v.as_str()).collect::<Vec<_>>().join(", "))
+            })
         }
-    }
+    };
 }
-
-#[derive(Clone, Copy, ValueEnum)]
-enum CliUnitStatus {
-    Active,
-    Resolved,
-    Conjecture,
-    Surviving,
-    Contested,
-    Superseded,
-    Refuted,
-    Archived,
-}
-
-impl From<CliUnitStatus> for UnitStatus {
-    fn from(value: CliUnitStatus) -> Self {
-        match value {
-            CliUnitStatus::Active => UnitStatus::Active,
-            CliUnitStatus::Resolved => UnitStatus::Resolved,
-            CliUnitStatus::Conjecture => UnitStatus::Conjecture,
-            CliUnitStatus::Surviving => UnitStatus::Surviving,
-            CliUnitStatus::Contested => UnitStatus::Contested,
-            CliUnitStatus::Superseded => UnitStatus::Superseded,
-            CliUnitStatus::Refuted => UnitStatus::Refuted,
-            CliUnitStatus::Archived => UnitStatus::Archived,
-        }
-    }
-}
+parser!(kind, UnitKind);
+parser!(status, UnitStatus);
+parser!(evidence, EvidenceLevel);
+parser!(author_kind, AuthorKind);
+parser!(verdict, ReviewVerdict);
+parser!(aspect, ReviewAspect);
+parser!(severity, CriticismSeverity);
 
 #[derive(Subcommand)]
-enum Commands {
-    /// Initialize a new .scios Merkle DAG repository with an ML-DSA-65 keypair
-    Init {
-        #[arg(long)]
-        seed: bool,
-    },
-    /// Generate a named post-quantum ML-DSA-65 signing keypair
-    Keygen {
-        #[arg(default_value = "default")]
-        name: String,
-    },
-    /// Show repository HEAD, PQ key ID, and counts
-    Status,
-    /// Query units and edges using indexed SQL and SQLite FTS5
-    Query {
-        #[arg(long, value_enum)]
-        kind: Option<CliUnitKind>,
-        #[arg(long, value_enum)]
-        status: Option<CliUnitStatus>,
-        #[arg(long)]
-        domain: Option<String>,
-        #[arg(long)]
-        search: Option<String>,
-        #[arg(long)]
-        limit: Option<usize>,
-        #[arg(long)]
-        offset: Option<usize>,
-    },
-    /// Inspect a unit, its typed edges, and downstream dependency impact
-    Inspect { id: String },
-    /// Print structural domain dossier (explanations, findings, debates, open problems)
-    Dossier {
-        #[arg(default_value = "all")]
-        domain: String,
-    },
-    /// Compile a category-free dynamic brief around a query or focal unit ID
-    Brief {
-        #[arg(long)]
-        query: Option<String>,
-        #[arg(long)]
-        unit: Option<String>,
-        #[arg(long, default_value_t = 1)]
-        hops: usize,
-    },
-    /// Look up all units citing an external paper/source (arXiv ID, DOI, URL)
-    Source {
-        id: String,
-        #[arg(long, default_value_t = 1)]
-        hops: usize,
-    },
-    /// Manage registered contributors with ML-DSA-65 keys and personal API tokens
-    Contributor {
+enum Cmd {
+    /// Create a repository in the --repo folder
+    Init,
+    /// Manage signing keys on this machine
+    Id {
         #[command(subcommand)]
-        action: ContributorAction,
+        action: IdCmd,
     },
-    /// Show the live knowledge frontier (debates, unexplained findings, recent commits)
-    Frontier {
-        #[arg(long, default_value_t = 12)]
-        limit: usize,
-    },
-    /// Detect active epistemic problem situations
-    Problems,
-    /// Print objective non-gameable graph statistics for all explanations
-    Stats,
-    /// List deterministic epistemic validation rules
-    Rules,
-    /// Show recent BLAKE3 + ML-DSA-65 signed commits
-    Log {
-        #[arg(long, default_value_t = 20)]
-        limit: usize,
-    },
-    /// Verify BLAKE3 Merkle DAG hashes and ML-DSA-65 post-quantum signatures on disk
-    Verify,
-    /// Dry-run a DiffProposal JSON file (or '-' for stdin) against epistemic rules
-    Validate { input: String },
-    /// Atomically commit and ML-DSA-65 sign a DiffProposal JSON file (or '-' for stdin)
-    Commit { input: String },
-    /// Export a signed SyncBundle JSON for federated replication
-    Export {
-        #[arg(long)]
-        since: Option<String>,
-    },
-    /// Verify and import a signed SyncBundle JSON file (or '-' for stdin)
-    Import { input: String },
-    /// Start stdio Model Context Protocol (MCP) server for AI agents
-    Mcp,
-    /// Start local Unix domain socket JSON-RPC 2.0 daemon
-    Daemon {
-        #[arg(long)]
-        socket: Option<PathBuf>,
-    },
-    /// Start hosted multi-user HTTP + Remote MCP + Sync + SSE server
-    Serve {
-        #[arg(long, default_value = "127.0.0.1")]
-        host: String,
-        #[arg(long, default_value_t = 8080)]
-        port: u16,
-        #[arg(long)]
-        api_key: Option<String>,
-        #[arg(long, default_value = "*")]
-        cors_origin: String,
-        #[arg(long, default_value_t = 30)]
-        max_writes_per_minute: usize,
-    },
-}
+    /// Counts, heads and trust settings
+    Status,
 
-#[derive(Subcommand)]
-enum ContributorAction {
-    /// Register a contributor handle and issue a dedicated ML-DSA-65 keypair + bearer token
-    Register {
+    /// Run a command and publish what it measured
+    #[command(after_help = "The command runs in an empty folder with only the --input files, and must write its\nmeasurements to the results file as JSON:\n  [{\"metric\": \"p_c\", \"value\": 0.5927, \"uncertainty\": 0.0004, \"unit\": \"1\", \"subject\": \"square lattice\"}]\n\nExample:\n  scios run --as ana --title \"Percolation threshold\" --input perc.py -- python3 perc.py")]
+    Run {
+        #[command(flatten)]
+        author: Author,
+        #[command(flatten)]
+        node: Node,
+        /// What the finding claims
         #[arg(long)]
-        handle: String,
-        #[arg(long, default_value = "human")]
-        kind: String,
+        title: String,
+        #[arg(long, default_value = "")]
+        body: String,
+        /// Short name for the finding
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long, default_value = "general")]
+        domain: String,
+        /// File the command needs. Repeat for more
+        #[arg(long = "input", value_name = "FILE")]
+        inputs: Vec<String>,
+        /// Variable the command needs, NAME or NAME=VALUE. It is published
+        #[arg(long = "env", value_name = "NAME")]
+        env: Vec<String>,
+        /// JSON file the command writes
+        #[arg(long, default_value = "results.json")]
+        results: String,
+        /// Explanation this supports
+        #[arg(long)]
+        supports: Vec<String>,
+        /// Unit this challenges
+        #[arg(long)]
+        challenges: Vec<String>,
+        /// Finding this independently replicates
+        #[arg(long)]
+        replicates: Vec<String>,
+        /// Run and check, but don't publish
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Repeat the run behind a finding and publish whether it came out the same
+    Rerun {
+        finding: String,
+        #[command(flatten)]
+        author: Author,
+        #[command(flatten)]
+        node: Node,
+        /// Run someone else's code without asking. It gets your permissions
+        #[arg(long)]
+        allow_exec: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Review someone else's unit
+    Review {
+        unit: String,
+        #[command(flatten)]
+        author: Author,
+        #[command(flatten)]
+        node: Node,
+        #[arg(long, value_parser = verdict)]
+        verdict: ReviewVerdict,
+        /// What you checked, comma separated
+        #[arg(long, value_delimiter = ',', required = true, value_parser = aspect)]
+        checked: Vec<ReviewAspect>,
+        /// "none", or describe them
+        #[arg(long)]
+        competing_interests: String,
+        #[arg(long)]
+        text: String,
+    },
+    /// Object to a unit
+    Criticize {
+        unit: String,
+        #[command(flatten)]
+        author: Author,
+        #[command(flatten)]
+        node: Node,
+        #[arg(long, default_value = "substantive", value_parser = severity)]
+        severity: CriticismSeverity,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        text: String,
+    },
+    /// Withdraw your own unit. It stays visible, with the reason
+    Retract {
+        unit: String,
+        #[command(flatten)]
+        author: Author,
+        #[command(flatten)]
+        node: Node,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Publish your name, affiliation and ORCID
+    Profile {
+        #[command(flatten)]
+        author: Author,
+        #[command(flatten)]
+        node: Node,
+        #[arg(long)]
+        name: Option<String>,
         #[arg(long)]
         affiliation: Option<String>,
         #[arg(long)]
         orcid: Option<String>,
     },
-    /// List registered contributors (public metadata only)
-    List,
+    /// State that you know who holds a key
+    Vouch {
+        key_id: String,
+        #[command(flatten)]
+        author: Author,
+        #[command(flatten)]
+        node: Node,
+        #[arg(long)]
+        statement: String,
+    },
+    /// Check a proposal file (`-` for stdin) without publishing
+    Validate { file: String },
+    /// Publish a proposal file (`-` for stdin)
+    Commit {
+        file: String,
+        #[command(flatten)]
+        node: Node,
+    },
+
+    /// Search and filter units
+    Query {
+        search: Option<String>,
+        #[arg(long, value_parser = kind)]
+        kind: Option<UnitKind>,
+        #[arg(long, value_parser = status)]
+        status: Option<UnitStatus>,
+        #[arg(long, value_parser = evidence)]
+        evidence: Option<EvidenceLevel>,
+        #[arg(long)]
+        domain: Option<String>,
+        #[arg(long)]
+        tag: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
+    /// Show a unit, why it has its status, and what rests on it
+    Show { id: String },
+    /// Every published version of a unit
+    History { id: String },
+    /// Render an argument with the current state of its evidence
+    Argument {
+        id: String,
+        /// markdown, latex or zenodo
+        #[arg(long, default_value = "markdown")]
+        format: String,
+    },
+    /// BibTeX entry for a unit
+    Cite { id: String },
+    /// What is known around a search
+    Brief {
+        query: String,
+        #[arg(long, default_value_t = 1)]
+        hops: usize,
+    },
+    /// What happened to a paper's claims, by arXiv ID, DOI or URL
+    Source { id: String },
+    /// A field at a glance
+    Dossier {
+        #[arg(default_value = "all")]
+        domain: String,
+    },
+    /// Open debates, unexplained findings and open problems
+    Frontier {
+        #[arg(long, default_value_t = 12)]
+        limit: usize,
+    },
+    /// Unreviewed work, most relied-on first
+    Queue {
+        #[command(flatten)]
+        author: Author,
+        #[arg(long, default_value_t = 15)]
+        limit: usize,
+    },
+    /// Open challenges, conflicts and weakened dependencies
+    Problems,
+    /// Findings that report different values for the same thing
+    Conflicts,
+    /// Raw counts per explanation
+    Stats,
+    /// What a person contributed. Without a name, list everyone
+    Contributor { who: Option<String> },
+    /// The rules every commit is checked against
+    Rules,
+    /// Recent commits
+    Log {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+
+    /// Check every signature and replay the whole log
+    Verify,
+    /// Recreate the index from the signed commits
+    Rebuild,
+    /// Signed statement of when this node first held a commit
+    Receipt { commit: String },
+    /// Choose whose reviews and evidence count on this node
+    Trust {
+        #[command(subcommand)]
+        action: Option<TrustCmd>,
+    },
+    /// Let a key publish to this node when it is served
+    AddMember {
+        handle: String,
+        key_id: String,
+        #[arg(long, default_value = "human", value_parser = author_kind)]
+        kind: AuthorKind,
+    },
+
+    /// Register your key on a shared node
+    Join {
+        url: String,
+        #[command(flatten)]
+        author: Author,
+    },
+    /// Fetch commits from another node
+    Pull { url: String },
+    /// Send commits to another node. Needs its operator key
+    Push {
+        url: String,
+        #[arg(long, env = "SCIOS_OPERATOR_KEY", hide_env_values = true)]
+        operator_key: String,
+    },
+    /// Write the log to stdout as JSON, one page per line
+    Export {
+        #[arg(long)]
+        since: Option<String>,
+    },
+    /// Read exported pages (`-` for stdin)
+    Import { file: String },
+
+    /// MCP server on stdio, for agents
+    Mcp,
+    /// JSON-RPC on a Unix socket
+    #[cfg(unix)]
+    Daemon {
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// HTTP server: web app, JSON-RPC, MCP and sync
+    Serve {
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 8080)]
+        port: u16,
+        /// Folder with the built web app
+        #[arg(long)]
+        web: Option<PathBuf>,
+        /// Let anyone register a key and publish
+        #[arg(long)]
+        open_registration: bool,
+        #[arg(long, env = "SCIOS_OPERATOR_KEY", hide_env_values = true)]
+        operator_key: Option<String>,
+        /// Another web origin that may call this server
+        #[arg(long)]
+        cors_origin: Option<String>,
+        /// Host name of the proxy in front of this server
+        #[arg(long)]
+        public_host: Option<String>,
+        #[arg(long, default_value_t = 60)]
+        max_writes_per_minute: usize,
+    },
 }
 
-fn read_input(input: &str) -> Result<String, Box<dyn std::error::Error>> {
-    if input == "-" {
-        let mut buf = String::new();
-        io::stdin().read_to_string(&mut buf)?;
-        Ok(buf)
-    } else {
-        Ok(fs::read_to_string(input)?)
+#[derive(Subcommand)]
+enum IdCmd {
+    /// Create a key
+    New {
+        handle: String,
+        #[arg(long, default_value = "human", value_parser = author_kind)]
+        kind: AuthorKind,
+    },
+    List,
+    /// Print a key, private half included, to move it to another machine
+    Export { handle: String },
+    /// Read a key written by `id export` or the web app
+    Import { file: String },
+}
+
+#[derive(Subcommand)]
+enum TrustCmd {
+    /// Trust a key directly
+    Add { key_id: String },
+    Remove { key_id: String },
+}
+
+fn read_input(file: &str) -> Res<String> {
+    if file == "-" {
+        let mut text = String::new();
+        io::stdin().read_to_string(&mut text)?;
+        return Ok(text);
+    }
+    fs::read_to_string(file).map_err(|e| format!("{file}: {e}").into())
+}
+
+struct Out {
+    json: bool,
+}
+
+impl Out {
+    /// JSON if asked for, otherwise the text.
+    fn show(&self, value: &impl serde::Serialize, text: impl FnOnce() -> String) -> Res<ExitCode> {
+        let text = if self.json { serde_json::to_string_pretty(value)? } else { text() };
+        // `scios query | head` closes the pipe early, which is fine.
+        match writeln!(io::stdout(), "{}", text.trim_end()) {
+            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e.into()),
+            _ => Ok(ExitCode::SUCCESS),
+        }
+    }
+
+    fn outcome(&self, outcome: &CommitOutcome) -> Res<ExitCode> {
+        self.show(outcome, || {
+            let mut text = String::new();
+            for e in &outcome.validation.errors {
+                text += &format!("error {}: {}\n", e.rule_id, e.message);
+            }
+            for w in &outcome.validation.warnings {
+                text += &format!("note {}: {}\n", w.rule_id, w.message);
+            }
+            match &outcome.commit {
+                Some(c) => {
+                    text += &format!("published {} as {}\n", &c.id[..12], c.payload.author);
+                    for op in &c.payload.operations {
+                        if let DiffOp::AddUnit { id: Some(id), kind, content } = op {
+                            text += &format!("  {} {id}  {}\n", kind.as_str(), content.title);
+                        }
+                    }
+                }
+                None => text += "nothing was published\n",
+            }
+            text
+        })?;
+        Ok(if outcome.ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
     }
 }
 
-fn print_json<T: serde::Serialize>(val: &T) -> Result<(), Box<dyn std::error::Error>> {
-    println!("{}", serde_json::to_string_pretty(val)?);
-    Ok(())
+fn unit_line(u: &Unit) -> String {
+    let mut line = format!("{}  [{} · {} · {}]  {}", u.id, u.kind.as_str(), u.status.as_str(), u.evidence.as_str(), u.title);
+    if let Some(m) = u.measurements.first() {
+        line += &format!("  ({})", format_measurement(m));
+    }
+    line
+}
+
+fn lines<T>(items: &[T], f: impl Fn(&T) -> String) -> String {
+    items.iter().map(|i| f(i) + "\n").collect()
+}
+
+fn who(store: &ScienceStore, author: &Author) -> Res<LocalIdentity> {
+    if let Some(handle) = &author.handle {
+        return store
+            .local_identity(handle)?
+            .ok_or_else(|| format!("no key for \"{handle}\" here. Create one with `scios id new {handle}`").into());
+    }
+    match store.local_identities()?.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err("create an identity first: `scios id new <your-handle>`".into()),
+        _ => Err("this machine has several identities. Choose one with --as".into()),
+    }
+}
+
+fn target(repo: &PathBuf, node: &Node) -> Res<Target> {
+    let store = Box::new(ScienceStore::open(repo)?);
+    Ok(match &node.to {
+        Some(url) => Target::Remote(store, Remote::new(url)?),
+        None => Target::Local(store),
+    })
+}
+
+fn propose(id: &LocalIdentity, message: String, operations: Vec<DiffOp>) -> DiffProposal {
+    DiffProposal { author: id.handle.clone(), author_kind: id.author_kind, message, operations }
+}
+
+fn parse_file(file: &str) -> Res<Result<DiffProposal, Vec<RuleViolation>>> {
+    let value: Value = serde_json::from_str(&read_input(file)?).map_err(|e| format!("{file} isn't valid JSON: {e}"))?;
+    Ok(parse_proposal(value))
+}
+
+fn refused(errors: Vec<RuleViolation>) -> CommitOutcome {
+    let validation = ValidationResult { valid: false, errors, warnings: Vec::new(), payload: String::new() };
+    CommitOutcome { ok: false, commit: None, validation }
+}
+
+fn slug(text: &str, prefix: &str) -> String {
+    let words: String = text.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' }).collect();
+    let name = words.split_whitespace().take(6).collect::<Vec<_>>().join("-");
+    let tail = &hash_bytes(format!("{text}{:?}", std::time::SystemTime::now()).as_bytes())[..6];
+    format!("{prefix}-{}-{tail}", name.chars().take(48).collect::<String>())
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let cli = Cli::parse();
+    match execute(cli) {
         Ok(code) => code,
-        Err(err) => {
-            eprintln!("error: {err}");
+        Err(e) => {
+            eprintln!("error: {e}");
             ExitCode::from(1)
         }
     }
 }
 
-fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
-
+fn execute(cli: Cli) -> Res<ExitCode> {
+    let out = Out { json: cli.json };
+    let repo = &cli.repo;
+    let open = || ScienceStore::open(repo);
     match cli.command {
-        Commands::Init { seed } => {
-            let mut store = ScienceStore::init(&cli.repo)?;
-            let mut seeded_commits = Vec::new();
-            if seed {
-                for prop in seed_fixture::demo_seed_proposals() {
-                    let out = store.commit_diff(&prop)?;
-                    if !out.ok {
-                        return Err(format!(
-                            "seed failed validation: {:?}",
-                            out.validation.errors
-                        )
-                        .into());
+        Cmd::Init => {
+            let store = ScienceStore::init(repo)?;
+            out.show(&store.status()?, || {
+                format!("created {}\nnext: scios id new <your-handle>", store.scios_dir().display())
+            })
+        }
+        Cmd::Id { action } => identity(&open()?, action, &out),
+        Cmd::Status => {
+            let s = open()?.status()?;
+            out.show(&s, || {
+                format!(
+                    "{} units, {} links, {} commits by {} key(s)\nheads: {}\n{}",
+                    s.units, s.edges, s.commits, s.contributors,
+                    if s.heads.is_empty() { "none".to_string() } else { s.heads.join(", ") },
+                    if s.trust_configured {
+                        "evidence counts only from trusted keys"
+                    } else {
+                        "no trust roots: every key's evidence counts. See `scios trust`"
                     }
-                    if let Some(c) = out.commit {
-                        seeded_commits.push(c);
-                    }
+                )
+            })
+        }
+
+        Cmd::Run { author, node, title, body, id, domain, inputs, env, results, supports, challenges, replicates, dry_run, command } => {
+            let mut target = target(repo, &node)?;
+            let me = who(target.store(), &author)?;
+            let (run_inputs, mut files) = run::collect_inputs(&inputs)?;
+            let spec = RunSpec { command, inputs: run_inputs, results_path: results, environment: run::environment(&env)? };
+            let output = run::execute(&spec, &files)?;
+            if !out.json {
+                print!("{}", lines(&output.measurements, |m| format!("measured {}", format_measurement(m))));
+            }
+            let (artifacts, result_files) = run::artifacts(&output, &spec.results_path);
+            files.extend(result_files);
+
+            let finding = id.unwrap_or_else(|| slug(&title, "fnd"));
+            // The same code run twice is the same procedure.
+            let procedure = format!("run-{}", &hash_bytes(&serde_json::to_vec(&spec)?)[..12]);
+            let known = target.unit(&bound_id(&procedure, &me.keypair.key_id)).is_ok();
+            let mut ops = Vec::new();
+            if !known {
+                let mut p = UnitContent::new(format!("Run: {}", run::show_command(&spec)), "Recorded by `scios run`. Repeat it with `scios rerun`.");
+                p.domain = domain.clone();
+                p.run = Some(spec);
+                ops.push(DiffOp::add_unit(&procedure, UnitKind::Procedure, p));
+            }
+            let mut f = UnitContent::new(title.clone(), body);
+            f.domain = domain;
+            f.measurements = output.measurements;
+            f.artifacts = artifacts;
+            ops.push(DiffOp::add_unit(&finding, UnitKind::Finding, f));
+            let procedure = if known { bound_id(&procedure, &me.keypair.key_id) } else { procedure };
+            ops.push(DiffOp::add_edge(&procedure, EdgeKind::Produced, &finding, "recorded run"));
+            for (ids, kind) in [(supports, EdgeKind::Supports), (challenges, EdgeKind::Challenges), (replicates, EdgeKind::Replicates)] {
+                ops.extend(ids.iter().map(|id| DiffOp::add_edge(&finding, kind, id, "")));
+            }
+            let proposal = propose(&me, title, ops);
+            if dry_run {
+                return out.show(&proposal, || "dry run: nothing was published".to_string());
+            }
+            out.outcome(&target.publish(&proposal, &files)?)
+        }
+        Cmd::Rerun { finding, author, node, allow_exec, dry_run } => {
+            let mut target = target(repo, &node)?;
+            let me = who(target.store(), &author)?;
+            let detail = target.unit(&finding)?;
+            let original = &detail.unit;
+            let procedure = producing_run(&detail)
+                .ok_or_else(|| format!("\"{}\" has no recorded run to repeat", original.title))?;
+            let spec = procedure.run.clone().expect("filtered on run");
+            eprintln!("{} by {}\nwill run: {}", original.title, procedure.author, run::show_command(&spec));
+            for i in &spec.inputs {
+                eprintln!("  with {} ({})", i.path, &i.blake3[..12]);
+            }
+            for (k, v) in &spec.environment {
+                eprintln!("  with {k}={v}");
+            }
+            if !allow_exec && procedure.author_key != me.keypair.key_id {
+                eprint!("This is someone else's code and it will have your permissions. Read the inputs first. Run it? [y/N] ");
+                io::stderr().flush()?;
+                let mut answer = String::new();
+                if !io::stdin().is_terminal() || io::stdin().read_line(&mut answer)? == 0 || !answer.trim().eq_ignore_ascii_case("y") {
+                    return Err("not run. Pass --allow-exec to skip this question".into());
                 }
             }
-            let status = store.status()?;
-            if cli.json {
-                print_json(&serde_json::json!({
-                    "initialized": true,
-                    "seeded_commits": seeded_commits.len(),
-                    "status": status,
-                }))?;
-            } else {
-                println!(
-                    "Initialized science-os repository at {} (ML-DSA-65 key={})",
-                    store.scios_dir().display(),
-                    status.key_id.as_deref().unwrap_or("none")
-                );
-                if seed {
-                    println!(
-                        "Seeded {} commits ({} units, {} edges). HEAD: {}",
-                        seeded_commits.len(),
-                        status.units,
-                        status.edges,
-                        status.head.as_deref().unwrap_or("<empty>")
-                    );
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Keygen { name } => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let kp = store.generate_and_save_key(&name)?;
-            if cli.json {
-                print_json(&serde_json::json!({
-                    "algorithm": kp.algorithm,
-                    "key_id": kp.key_id,
-                    "public_key_hex": kp.public_key_hex,
-                }))?;
-            } else {
-                println!(
-                    "Generated {} keypair '{}' (key_id={})",
-                    kp.algorithm, name, kp.key_id
-                );
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Status => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let status = store.status()?;
-            if cli.json {
-                print_json(&status)?;
-            } else {
-                println!("Repository: {}", status.root);
-                println!("HEAD:       {}", status.head.as_deref().unwrap_or("<empty>"));
-                println!(
-                    "PQ Key ID:  {}",
-                    status.key_id.as_deref().unwrap_or("<none>")
-                );
-                println!("Units:      {}", status.units);
-                println!("Edges:      {}", status.edges);
-                println!("Commits:    {}", status.commits);
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Query {
-            kind,
-            status,
-            domain,
-            search,
-            limit,
-            offset,
-        } => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let snap = store.query(&QueryFilter {
-                kind: kind.map(Into::into),
-                status: status.map(Into::into),
-                domain,
-                search,
-                limit,
-                offset,
-            })?;
-            if cli.json {
-                print_json(&snap)?;
-            } else {
-                println!("{} unit(s), {} edge(s):", snap.units.len(), snap.edges.len());
-                for u in &snap.units {
-                    println!(
-                        "  [{} | {} | {}] {} — {}",
-                        u.id,
-                        u.kind.as_str(),
-                        u.status.as_str(),
-                        u.domain,
-                        u.title
-                    );
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Inspect { id } => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let Some(detail) = store.get_unit_detail(&id)? else {
-                eprintln!("Unit \"{id}\" not found.");
-                return Ok(ExitCode::from(1));
+            let files = spec.inputs.iter().map(|i| target.blob(&i.blake3)).collect::<Res<Vec<_>>>()?;
+            let output = run::execute(&spec, &files)?;
+            let verdict = quantity::compare_sets(&output.measurements, &original.measurements);
+            let (outcome, detail_text) = match &verdict {
+                Some(c) => (
+                    match c.agreement {
+                        Agreement::Consistent => ReplicationOutcome::Reproduced,
+                        Agreement::Conflict => ReplicationOutcome::Failed,
+                        _ => ReplicationOutcome::Inconclusive,
+                    },
+                    c.detail.clone(),
+                ),
+                None => (ReplicationOutcome::Inconclusive, "nothing comparable was measured".to_string()),
             };
-            if cli.json {
-                print_json(&detail)?;
-            } else {
-                let u = &detail.unit;
-                println!(
-                    "{} [{} | {} | {}]",
-                    u.title,
-                    u.id,
-                    u.kind.as_str(),
-                    u.status.as_str()
-                );
-                println!("BLAKE3: {}", u.content_hash);
-                println!(
-                    "Domain: {} | Author: {} ({}) | v{}",
-                    u.domain,
-                    u.author,
-                    u.author_kind.as_str(),
-                    u.version
-                );
-                println!("Body:   {}", u.body);
-                if let Some(scope) = &u.scope {
-                    println!("Scope:  {scope}");
-                }
-                if !u.measurements.is_empty() {
-                    println!("Measurements: {:?}", u.measurements);
-                }
-                println!("Incoming ({}):", detail.incoming.len());
-                for item in &detail.incoming {
-                    println!(
-                        "  <- [{}] {} ({})",
-                        item.edge.kind.as_str(),
-                        item.unit.id,
-                        item.edge.rationale
-                    );
-                }
-                println!("Outgoing ({}):", detail.outgoing.len());
-                for item in &detail.outgoing {
-                    println!(
-                        "  -> [{}] {} ({})",
-                        item.edge.kind.as_str(),
-                        item.unit.id,
-                        item.edge.rationale
-                    );
-                }
+            if !out.json {
+                print!("{}", lines(&output.measurements, |m| format!("measured {}", format_measurement(m))));
+                println!("{}: {detail_text}", outcome.as_str());
             }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Dossier { domain } => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let dossier = store.dossier(&domain)?;
-            if cli.json {
-                print_json(&dossier)?;
-            } else {
-                println!(
-                    "Domain Dossier: {} ({} units)",
-                    dossier.domain, dossier.total_units
-                );
-                println!(
-                    "  Surviving explanations: {}",
-                    dossier.surviving_explanations.len()
-                );
-                println!(
-                    "  Active conjectures:     {}",
-                    dossier.active_conjectures.len()
-                );
-                println!("  Empirical findings:     {}", dossier.findings.len());
-                println!("  Active debates:         {}", dossier.debates.len());
-                println!("  Open problems:          {}", dossier.open_problems.len());
-                println!(
-                    "  Cross-domain links:     {}",
-                    dossier.cross_domain_links.len()
-                );
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Brief { query, unit, hops } => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let brief = store.brief(query.as_deref(), unit.as_deref(), hops)?;
-            if cli.json {
-                print_json(&brief)?;
-            } else {
-                println!(
-                    "Topic Brief: {} ({} unit(s) in {}-hop neighborhood)",
-                    brief.label, brief.total_units, hops
-                );
-                println!(
-                    "  Surviving explanations: {}",
-                    brief.surviving_explanations.len()
-                );
-                println!(
-                    "  Active conjectures:     {}",
-                    brief.active_conjectures.len()
-                );
-                println!("  Empirical findings:     {}", brief.findings.len());
-                println!("  Active debates:         {}", brief.debates.len());
-                println!("  Open problems:          {}", brief.open_problems.len());
-                println!(
-                    "  Adjacent bridges:       {}",
-                    brief.adjacent_bridges.len()
-                );
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Source { id, hops } => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let brief = store.lookup_source(&id, hops)?;
-            if cli.json {
-                print_json(&brief)?;
-            } else {
-                println!(
-                    "Source Brief: {} ({} unit(s) in {}-hop neighborhood)",
-                    brief.label, brief.total_units, hops
-                );
-                println!("  Surviving explanations: {}", brief.surviving_explanations.len());
-                println!("  Active conjectures:     {}", brief.active_conjectures.len());
-                println!("  Empirical findings:     {}", brief.findings.len());
-                println!("  Active debates:         {}", brief.debates.len());
-                println!("  Open problems:          {}", brief.open_problems.len());
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Contributor { action } => {
-            let store = ScienceStore::open(&cli.repo)?;
-            match action {
-                ContributorAction::Register {
-                    handle,
-                    kind,
-                    affiliation,
-                    orcid,
-                } => {
-                    let author_kind = match kind.to_ascii_lowercase().as_str() {
-                        "agent" => AuthorKind::Agent,
-                        "system" => AuthorKind::System,
-                        _ => AuthorKind::Human,
-                    };
-                    let reg = store.register_contributor(
-                        &handle,
-                        author_kind,
-                        affiliation.as_deref(),
-                        orcid.as_deref(),
-                    )?;
-                    if cli.json {
-                        print_json(&reg)?;
-                    } else {
-                        println!(
-                            "Registered @{} ({}, ML-DSA-65 key_id={})",
-                            reg.contributor.handle,
-                            reg.contributor.author_kind.as_str(),
-                            reg.contributor.key_id
-                        );
-                        println!("Bearer token (save securely): {}", reg.api_token);
-                    }
-                }
-                ContributorAction::List => {
-                    let list = store.list_contributors()?;
-                    if cli.json {
-                        print_json(&list)?;
-                    } else {
-                        for c in &list {
-                            println!(
-                                "  @{} ({}) · key_id={}",
-                                c.handle,
-                                c.author_kind.as_str(),
-                                c.key_id
-                            );
-                        }
-                    }
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Frontier { limit } => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let frontier = store.frontier(limit)?;
-            if cli.json {
-                print_json(&frontier)?;
-            } else {
-                println!(
-                    "Knowledge Frontier ({} units · {} edges · {} commits):",
-                    frontier.counts.total_units,
-                    frontier.counts.total_edges,
-                    frontier.counts.total_commits
-                );
-                println!("  Active debates: {}", frontier.debates.len());
-                for d in &frontier.debates {
-                    println!(
-                        "    - [{} challenge(s)] {}",
-                        d.challenges.len(),
-                        d.target_title
-                    );
-                }
-                println!("  Open problems & anomalies: {}", frontier.open_problems.len());
-                for p in &frontier.open_problems {
-                    println!("    - [{}] {}", p.reason, p.title);
-                }
-                println!("  Recent commits: {}", frontier.recent_commits.len());
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Problems => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let problems = store.problem_situations()?;
-            if cli.json {
-                print_json(&problems)?;
-            } else {
-                println!("{} problem situation(s) detected:", problems.len());
-                for p in &problems {
-                    println!(
-                        "  [{:?} | {:?}] {} — {}",
-                        p.severity, p.kind, p.title, p.description
-                    );
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Stats => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let stats = store.explanatory_stats()?;
-            if cli.json {
-                print_json(&stats)?;
-            } else {
-                for s in &stats {
-                    println!(
-                        "  [{} | {} | falsifiers={}] {} (domains={}, findings={}, unresolved_challenges={})",
-                        s.explanation_id,
-                        s.status.as_str(),
-                        s.has_falsifiers,
-                        s.title,
-                        s.domains_connected.len(),
-                        s.supporting_findings,
-                        s.unresolved_challenges
-                    );
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Rules => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let rules = store.list_rules();
-            if cli.json {
-                print_json(&rules)?;
-            } else {
-                for r in &rules {
-                    println!("[{:?}] {} — {}: {}", r.severity, r.id, r.name, r.description);
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Log { limit } => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let commits = store.list_commits(limit)?;
-            if cli.json {
-                print_json(&commits)?;
-            } else {
-                for c in &commits {
-                    let sig_tag = c
-                        .signature
-                        .as_ref()
-                        .map(|s| format!("pq:{}", &s.key_id[..8]))
-                        .unwrap_or_else(|| "unsigned".to_string());
-                    println!(
-                        "{} | {} | {} | {} op(s) | {}",
-                        &c.id[..12],
-                        sig_tag,
-                        c.author,
-                        c.operations.len(),
-                        c.message
-                    );
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Verify => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let report = store.verify_integrity()?;
-            if cli.json {
-                print_json(&report)?;
-            } else if report.ok {
-                println!(
-                    "OK: Verified {} commit(s), {} ML-DSA-65 signature(s), and {} BLAKE3 object(s). HEAD={}",
-                    report.commits_verified,
-                    report.signatures_verified,
-                    report.objects_verified,
-                    report.head.as_deref().unwrap_or("<empty>")
-                );
-            } else {
-                println!("FAILED integrity check:");
-                for err in &report.errors {
-                    println!("  - {err}");
-                }
-            }
-            Ok(if report.ok {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(2)
-            })
-        }
-        Commands::Validate { input } => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let raw = read_input(&input)?;
-            let proposal: DiffProposal = serde_json::from_str(&raw)?;
-            let result = store.validate_diff(&proposal)?;
-            if cli.json {
-                print_json(&result)?;
-            } else {
-                println!("Valid: {}", result.valid);
-                for e in &result.errors {
-                    println!("  ERROR [{}]: {}", e.rule_id, e.message);
-                }
-                for w in &result.warnings {
-                    println!("  WARN  [{}]: {}", w.rule_id, w.message);
-                }
-            }
-            Ok(if result.valid {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(1)
-            })
-        }
-        Commands::Commit { input } => {
-            let mut store = ScienceStore::open(&cli.repo)?;
-            let raw = read_input(&input)?;
-            let proposal: DiffProposal = serde_json::from_str(&raw)?;
-            let outcome = store.commit_diff(&proposal)?;
-            if cli.json {
-                print_json(&outcome)?;
-            } else if let Some(commit) = &outcome.commit {
-                println!(
-                    "Committed {} ({} op(s), signed={})",
-                    commit.id,
-                    commit.operations.len(),
-                    commit.signature.is_some()
-                );
-            } else {
-                println!("Commit blocked by epistemic rule engine:");
-                for e in &outcome.validation.errors {
-                    println!("  ERROR [{}]: {}", e.rule_id, e.message);
-                }
-            }
-            Ok(if outcome.ok {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(1)
-            })
-        }
-        Commands::Export { since } => {
-            let store = ScienceStore::open(&cli.repo)?;
-            let bundle = store.export_bundle(since.as_deref())?;
-            print_json(&bundle)?;
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Import { input } => {
-            let mut store = ScienceStore::open(&cli.repo)?;
-            let raw = read_input(&input)?;
-            let bundle: SyncBundle = serde_json::from_str(&raw)?;
-            let report = store.import_bundle(&bundle)?;
-            print_json(&report)?;
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Mcp => {
-            let mut store = ScienceStore::open_or_init(&cli.repo)?;
-            serve_mcp_stdio(&mut store)?;
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Daemon { socket } => {
-            let mut store = ScienceStore::open_or_init(&cli.repo)?;
-            let sock_path = socket.unwrap_or_else(|| store.scios_dir().join("scios.sock"));
-            serve_unix_daemon(&mut store, &sock_path)?;
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Serve {
-            host,
-            port,
-            api_key,
-            cors_origin,
-            max_writes_per_minute,
-        } => {
-            let store = ScienceStore::open_or_init(&cli.repo)?;
-            serve_http(
-                store,
-                HttpServerConfig {
-                    host,
-                    port,
-                    api_key,
-                    cors_origin,
-                    max_writes_per_minute,
+            let (artifacts, result_files) = run::artifacts(&output, &spec.results_path);
+            let name = slug(&original.title, "rerun");
+            let mut f = UnitContent::new(format!("Rerun of: {}", original.title).chars().take(300).collect::<String>(), format!("Same code and inputs. {detail_text}."));
+            f.domain = original.domain.clone();
+            f.measurements = output.measurements;
+            f.artifacts = artifacts;
+            let message = format!("Rerun: {}", outcome.as_str());
+            let ops = vec![
+                DiffOp::add_unit(&name, UnitKind::Finding, f),
+                DiffOp::add_edge(&procedure.id, EdgeKind::Produced, &name, "recorded rerun"),
+                DiffOp::AddEdge {
+                    id: None,
+                    source_id: name.clone(),
+                    target_id: original.id.clone(),
+                    kind: EdgeKind::Replicates,
+                    rationale: detail_text,
+                    outcome: Some(outcome),
                 },
-            )?;
+            ];
+            let proposal = propose(&me, message, ops);
+            if dry_run {
+                return out.show(&proposal, || "dry run: nothing was published".to_string());
+            }
+            out.outcome(&target.publish(&proposal, &result_files)?)
+        }
+        Cmd::Review { unit, author, node, verdict, checked, competing_interests, text } => {
+            let mut target = target(repo, &node)?;
+            let me = who(target.store(), &author)?;
+            let reviewed = target.unit(&unit)?.unit;
+            let name = slug(&reviewed.title, "review");
+            let mut c = UnitContent::new(format!("Review: {}", reviewed.title).chars().take(300).collect::<String>(), text);
+            c.domain = reviewed.domain.clone();
+            c.review = Some(ReviewReport { verdict, checked: checked.into_iter().collect(), competing_interests });
+            let ops = vec![DiffOp::add_unit(&name, UnitKind::Review, c), DiffOp::add_edge(&name, EdgeKind::Reviews, &reviewed.id, "")];
+            out.outcome(&target.publish(&propose(&me, format!("Review: {}", verdict.as_str()), ops), &[])?)
+        }
+        Cmd::Criticize { unit, author, node, severity, title, text } => {
+            let mut target = target(repo, &node)?;
+            let me = who(target.store(), &author)?;
+            let criticised = target.unit(&unit)?.unit;
+            let name = slug(&title, "crit");
+            let mut c = UnitContent::new(title.clone(), text);
+            c.domain = criticised.domain.clone();
+            c.criticism_severity = Some(severity);
+            let ops = vec![DiffOp::add_unit(&name, UnitKind::Criticism, c), DiffOp::add_edge(&name, EdgeKind::Challenges, &criticised.id, "")];
+            out.outcome(&target.publish(&propose(&me, title, ops), &[])?)
+        }
+        Cmd::Retract { unit, author, node, reason } => {
+            let mut target = target(repo, &node)?;
+            let me = who(target.store(), &author)?;
+            out.outcome(&target.publish(&propose(&me, format!("Retract: {reason}"), vec![DiffOp::Retract { id: unit, reason }]), &[])?)
+        }
+        Cmd::Profile { author, node, name, affiliation, orcid } => {
+            let mut target = target(repo, &node)?;
+            let me = who(target.store(), &author)?;
+            let profile = Profile { display_name: name, affiliation, orcid };
+            out.outcome(&target.publish(&propose(&me, "Update profile".into(), vec![DiffOp::SetProfile { profile }]), &[])?)
+        }
+        Cmd::Vouch { key_id, author, node, statement } => {
+            let mut target = target(repo, &node)?;
+            let me = who(target.store(), &author)?;
+            out.outcome(&target.publish(&propose(&me, "Vouch".into(), vec![DiffOp::Vouch { key_id, statement }]), &[])?)
+        }
+        Cmd::Validate { file } => {
+            let store = open()?;
+            let outcome = match parse_file(&file)? {
+                Err(errors) => refused(errors),
+                Ok(p) => {
+                    let key = store.local_identity(&p.author)?.map(|i| i.keypair.key_id).unwrap_or_else(|| "0".repeat(32));
+                    let validation = store.prepare_commit(&p, &key)?;
+                    CommitOutcome { ok: validation.valid, commit: None, validation }
+                }
+            };
+            if outcome.ok {
+                let notes = lines(&outcome.validation.warnings, |w| format!("note {}: {}", w.rule_id, w.message));
+                return out.show(&outcome.validation, || format!("{notes}valid"));
+            }
+            out.outcome(&outcome)
+        }
+        Cmd::Commit { file, node } => match parse_file(&file)? {
+            Err(errors) => out.outcome(&refused(errors)),
+            Ok(p) => {
+                let mut target = target(repo, &node)?;
+                if target.store().local_identity(&p.author)?.is_none() {
+                    return Err(format!("no key for \"{}\" here. Create one with `scios id new`", p.author).into());
+                }
+                out.outcome(&target.publish(&p, &[])?)
+            }
+        },
+
+        Cmd::Query { search, kind, status, evidence, domain, tag, limit, offset } => {
+            let filter = QueryFilter { search, kind, status, evidence, domain, tag, limit: Some(limit), offset: Some(offset), author_key: None };
+            let r = open()?.query(&filter)?;
+            out.show(&r, || format!("{}{} of {} matching", lines(&r.units, unit_line), r.units.len(), r.total))
+        }
+        Cmd::Show { id } => {
+            let Some(d) = open()?.get_unit_detail(&id)? else { return Err(format!("\"{id}\" not found").into()) };
+            out.show(&d, || show_unit(&d))
+        }
+        Cmd::History { id } => {
+            let h = open()?.history(&id)?;
+            out.show(&h, || lines(&h, |v| format!("v{}  {}  {}  {}\n    {}", v.version, v.unit.updated_at, &v.commit_id[..12], v.message, v.unit.title)))
+        }
+        Cmd::Argument { id, format } => {
+            let Some(view) = open()?.argument(&id)? else { return Err(format!("\"{id}\" not found").into()) };
+            let text = match format.as_str() {
+                "markdown" => view.to_markdown(),
+                "latex" => view.to_latex(),
+                "zenodo" => serde_json::to_string_pretty(&view.to_zenodo())?,
+                other => return Err(format!("unknown format \"{other}\": use markdown, latex or zenodo").into()),
+            };
+            out.show(&view, || text)
+        }
+        Cmd::Cite { id } => {
+            let Some(entry) = open()?.bibtex(&id)? else { return Err(format!("\"{id}\" not found").into()) };
+            out.show(&entry, || entry.clone())
+        }
+        Cmd::Brief { query, hops } => show_brief(&open()?.brief(Some(&query), None, hops)?, &out),
+        Cmd::Source { id } => show_brief(&open()?.lookup_source(&id, 1)?, &out),
+        Cmd::Dossier { domain } => {
+            let d = open()?.dossier(&domain)?;
+            out.show(&d, || {
+                format!(
+                    "{}: {} units\nsurviving:\n{}conjectures:\n{}findings: {}\nopen problems:\n{}",
+                    d.domain, d.total_units,
+                    lines(&d.surviving_explanations, |e| format!("  {}  {}", e.id, e.title)),
+                    lines(&d.active_conjectures, |e| format!("  {}  {}", e.id, e.title)),
+                    d.findings.len(),
+                    lines(&d.open_problems, |p| format!("  {}  {}", p.id, p.title)),
+                )
+            })
+        }
+        Cmd::Frontier { limit } => {
+            let f = open()?.frontier(limit)?;
+            out.show(&f, || {
+                format!(
+                    "open debates:\n{}unexplained findings and open problems:\n{}",
+                    lines(&f.debates, |d| format!("  {}  {}", d.target_id, d.target_title)),
+                    lines(&f.open_problems, |p| format!("  {}  {}", p.id, p.title)),
+                )
+            })
+        }
+        Cmd::Queue { author, limit } => {
+            let store = open()?;
+            let key = who(&store, &author).ok().map(|i| i.keypair.key_id);
+            let q = store.review_queue(key.as_deref(), limit)?;
+            out.show(&q, || lines(&q, |r| format!("relied on by {:>3}  {}\n    {}", r.relied_on_by, unit_line(&r.unit), r.reason)))
+        }
+        Cmd::Problems => {
+            let p = open()?.problem_situations()?;
+            out.show(&p, || lines(&p, |p| format!("[{:?}] {}\n    {}", p.severity, p.title, p.description)))
+        }
+        Cmd::Conflicts => {
+            let c = open()?.conflicts()?;
+            out.show(&c, || {
+                lines(&c, |c| {
+                    format!(
+                        "{} of {}: {}\n    {}  {}\n    {}  {}",
+                        c.metric, c.subject, c.comparison.detail,
+                        format_measurement(&c.measurements[0]), c.titles[0],
+                        format_measurement(&c.measurements[1]), c.titles[1]
+                    )
+                })
+            })
+        }
+        Cmd::Stats => {
+            let s = open()?.explanatory_stats()?;
+            out.show(&s, || lines(&s, |s| format!("{}  {} supporting, {} open challenges{}", s.title, s.supporting_findings, s.unresolved_challenges, if s.has_falsifiers { "" } else { ", forbids nothing" })))
+        }
+        Cmd::Contributor { who: None } => {
+            let c = open()?.list_contributors()?;
+            out.show(&c, || {
+                lines(&c, |c| {
+                    let same = if c.other_keys_with_handle.is_empty() { "" } else { "  WARNING: other keys use this name" };
+                    format!("{}  {} ({}), {} commits{same}", c.key_id, c.handle, c.author_kind.as_str(), c.commits)
+                })
+            })
+        }
+        Cmd::Contributor { who: Some(name) } => {
+            let Some(c) = open()?.contributor(&name)? else { return Err(format!("\"{name}\" not found").into()) };
+            out.show(&c, || {
+                let r = &c.record;
+                format!(
+                    "{} ({})\nkey {}\noriginal work: {}\ntranscribed from literature: {}\nreproduced by others: {}\nreviews given: {}\nreplications done: {}\ncriticisms: {} ({} led to a change)\npeople building on their work: {}\ncredited on: {}\nretracted by themselves: {}",
+                    c.summary.handle, c.summary.author_kind.as_str(), c.summary.key_id,
+                    r.original_units.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "),
+                    r.extracted_units, r.reproduced_by_others, r.reviews_given, r.replications_done, r.criticisms_made,
+                    r.criticisms_that_led_to_change, r.built_on_by, r.credited_on.len(), r.retracted_by_self
+                )
+            })
+        }
+        Cmd::Rules => {
+            let r = epistemic_rules();
+            out.show(&r, || lines(&r, |r| format!("{}  {}\n    {}", r.id, r.name, r.description)))
+        }
+        Cmd::Log { limit } => {
+            let c = open()?.list_commits(limit)?;
+            out.show(&c, || {
+                lines(&c, |c| {
+                    let state = c.not_applied.as_ref().map(|r| format!("\n    NOT APPLIED: {r}")).unwrap_or_default();
+                    format!("{}  {}  {}  {}{state}", &c.id[..12], c.payload.created_at, c.payload.author, c.payload.message)
+                })
+            })
+        }
+
+        Cmd::Verify => {
+            let r = open()?.verify_integrity()?;
+            out.show(&r, || {
+                let mut text = format!(
+                    "{} commits signed and intact, {} files intact, {} units and links match a full replay\n",
+                    r.commits_verified, r.blobs_verified, r.replayed
+                );
+                if r.not_applied > 0 {
+                    text += &format!("{} commit(s) broke a rule and have no effect. See `scios log`\n", r.not_applied);
+                }
+                if !r.missing_blobs.is_empty() {
+                    text += &format!("{} referenced file(s) aren't stored here\n", r.missing_blobs.len());
+                }
+                text + &lines(&r.errors, |e| format!("PROBLEM: {e}")) + if r.ok { "ok" } else { "FAILED" }
+            })?;
+            Ok(if r.ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
+        }
+        Cmd::Rebuild => {
+            let n = open()?.rebuild()?;
+            out.show(&json!({ "commits": n }), || format!("rebuilt the index from {n} commits"))
+        }
+        Cmd::Receipt { commit } => {
+            let r = open()?.receipt(&commit)?;
+            println!("{}", serde_json::to_string_pretty(&r)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Trust { action } => {
+            let mut store = open()?;
+            match action {
+                Some(TrustCmd::Add { key_id }) => {
+                    if key_id.len() != 32 || !key_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err("a key ID is 32 hex characters. See `scios contributor`".into());
+                    }
+                    store.update_config(|c| {
+                        if !c.trust_roots.contains(&key_id) {
+                            c.trust_roots.push(key_id);
+                        }
+                    })?
+                }
+                Some(TrustCmd::Remove { key_id }) => store.update_config(|c| c.trust_roots.retain(|k| *k != key_id))?,
+                None => {}
+            }
+            let c = store.config();
+            out.show(&json!({ "trust_roots": c.trust_roots, "vouch_hops": c.vouch_hops }), || {
+                if c.trust_roots.is_empty() {
+                    "no trust roots: every key's reviews and evidence count".to_string()
+                } else {
+                    format!("trusted, along with anyone they vouch for up to {} steps away:\n{}", c.vouch_hops, c.trust_roots.join("\n"))
+                }
+            })
+        }
+        Cmd::AddMember { handle, key_id, kind } => {
+            let mut store = open()?;
+            if store.config().members.iter().any(|m| m.handle.eq_ignore_ascii_case(&handle) || m.key_id == key_id) {
+                return Err("that handle or key is already a member".into());
+            }
+            let member = Member { handle, key_id, author_kind: kind, registered_at: format_time(chrono_now()) };
+            let shown = member.clone();
+            store.update_config(|c| c.members.push(member))?;
+            out.show(&shown, || format!("{} can now publish here when this node is served", shown.handle))
+        }
+
+        Cmd::Join { url, author } => {
+            let store = open()?;
+            let me = who(&store, &author)?;
+            let member = Remote::new(&url)?.join(&me)?;
+            out.show(&member, || format!("{} is registered on {url}. Publish there with --to {url}", me.handle))
+        }
+        Cmd::Pull { url } => {
+            let report = Remote::new(&url)?.pull(&mut open()?)?;
+            out.show(&report, || format!("{} new commits, {} already here", report.imported_commits, report.skipped_commits))
+        }
+        Cmd::Push { url, operator_key } => {
+            let n = Remote::new(&url)?.push(&open()?, &operator_key)?;
+            out.show(&json!({ "imported_commits": n }), || format!("{n} new commits sent"))
+        }
+        Cmd::Export { mut since } => {
+            let store = open()?;
+            loop {
+                let page = store.export_bundle(since.as_deref(), 200)?;
+                println!("{}", serde_json::to_string(&page)?);
+                since = page.next;
+                if since.is_none() {
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
+        }
+        Cmd::Import { file } => {
+            let mut store = open()?;
+            let text = read_input(&file)?;
+            let mut imported = 0;
+            for page in serde_json::Deserializer::from_str(&text).into_iter::<SyncBundle>() {
+                imported += store.import_bundle(&page?)?.imported_commits;
+            }
+            out.show(&json!({ "imported_commits": imported }), || format!("{imported} new commits"))
+        }
+
+        Cmd::Mcp => {
+            serve_mcp_stdio(&mut open()?)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        #[cfg(unix)]
+        Cmd::Daemon { socket } => {
+            let store = open()?;
+            let socket = socket.unwrap_or_else(|| store.scios_dir().join("scios.sock"));
+            scios_proto::serve_unix_daemon(store, &socket)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Serve { host, port, web, open_registration, operator_key, cors_origin, public_host, max_writes_per_minute } => {
+            if let Some(web) = web.as_ref().filter(|w| !w.join("index.html").is_file()) {
+                return Err(format!("{} has no index.html. Build the web app first", web.display()).into());
+            }
+            let config = HttpServerConfig {
+                host, port, operator_key, open_registration, cors_origin, public_host, web_dir: web, max_writes_per_minute,
+            };
+            serve_http(open()?, config)?;
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn chrono_now() -> chrono::DateTime<chrono::Utc> {
+    chrono::Utc::now()
+}
+
+fn identity(store: &ScienceStore, action: IdCmd, out: &Out) -> Res<ExitCode> {
+    let public = |i: &LocalIdentity| json!({ "handle": i.handle, "author_kind": i.author_kind, "key_id": i.keypair.key_id });
+    match action {
+        IdCmd::New { handle, kind } => {
+            if store.local_identity(&handle)?.is_some() {
+                return Err(format!("\"{handle}\" already has a key here").into());
+            }
+            let id = store.ensure_identity(&handle, kind)?;
+            out.show(&public(&id), || {
+                format!("{handle} ({}) has key {}\nBack it up with `scios id export {handle}`. If it is lost, so is the ability to edit your work.", kind.as_str(), id.keypair.key_id)
+            })
+        }
+        IdCmd::List => {
+            let ids = store.local_identities()?;
+            out.show(&ids.iter().map(public).collect::<Vec<_>>(), || {
+                lines(&ids, |i| format!("{}  {} ({})", i.keypair.key_id, i.handle, i.author_kind.as_str()))
+            })
+        }
+        IdCmd::Export { handle } => {
+            let id = store.local_identity(&handle)?.ok_or_else(|| format!("no key for \"{handle}\" here"))?;
+            eprintln!("This contains the private key. Anyone who has it can sign as {handle}.");
+            println!("{}", serde_json::to_string_pretty(&id)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        IdCmd::Import { file } => {
+            let id: LocalIdentity = serde_json::from_str(&read_input(&file)?)?;
+            store.save_identity(&id)?;
+            out.show(&public(&id), || format!("imported the key of {}", id.handle))
+        }
+    }
+}
+
+fn show_brief(b: &TopicBrief, out: &Out) -> Res<ExitCode> {
+    out.show(b, || {
+        format!(
+            "{}: {} units\nexplanations:\n{}findings:\n{}open problems:\n{}",
+            b.label, b.total_units,
+            lines(&b.surviving_explanations.iter().chain(&b.active_conjectures).collect::<Vec<_>>(), |e| format!("  {}  [{} · {}]  {}", e.id, e.status.as_str(), e.evidence.as_str(), e.title)),
+            lines(&b.findings, |f| format!("  {}  [{}]  {}", f.id, f.evidence.as_str(), f.title)),
+            lines(&b.open_problems, |p| format!("  {}  {}", p.id, p.title)),
+        )
+    })
+}
+
+fn show_unit(d: &scios_store::UnitDetail) -> String {
+    let u = &d.unit;
+    let mut t = format!(
+        "{}\n{}\n{} · {} · {}  v{}\nby {} ({}, key {})\n\n{}\n\n",
+        u.title, u.id, u.kind.as_str(), u.status.as_str(), u.evidence.as_str(), u.version,
+        u.author, u.author_kind.as_str(), u.author_key, u.body
+    );
+    t += &lines(&u.trust.reasons, |r| format!("why: {r}"));
+    t += &lines(&u.measurements, |m| format!("measured: {}", format_measurement(m)));
+    t += &lines(&u.forbids, |f| format!("would be wrong if: {f}"));
+    if let Some(run) = &u.run {
+        t += &format!("runs: {}\n", run::show_command(run));
+    }
+    for s in &u.sources {
+        t += &format!("source: {}:{} {}\n", s.scheme, s.id, s.title.as_deref().unwrap_or(""));
+        if let Some(q) = &s.quote {
+            t += &format!("    \"{q}\"\n");
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for (links, arrow) in [(&d.incoming, "<-"), (&d.outgoing, "->")] {
+        for l in links {
+            seen.insert(&l.unit.id);
+            t += &format!("{arrow} {}  {}\n", l.edge.kind.as_str(), unit_line(&l.unit));
+        }
+    }
+    t += &lines(&d.cited_by, |a| format!("cited by: {}", unit_line(a)));
+    let rests = d.downstream_dependents.iter().filter(|x| !seen.contains(&x.id)).count();
+    if rests > 0 {
+        t += &format!("{rests} more unit(s) rest on this indirectly\n");
+    }
+    t
 }
