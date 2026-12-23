@@ -31,7 +31,7 @@ const MEASUREMENTS_COMPARED: usize = 300;
 /// quantity with more than 300 measurements, only the latest 300 are compared.
 pub fn detect_conflicts(units: &[Unit]) -> Vec<MeasurementConflict> {
     let mut groups: BTreeMap<(String, String), Vec<(&Unit, &Measurement)>> = BTreeMap::new();
-    for unit in units.iter().filter(|u| u.kind == UnitKind::Finding && u.is_live()) {
+    for unit in units.iter().filter(|u| u.kind == UnitKind::Finding && u.status == UnitStatus::Active) {
         for m in &unit.measurements {
             if let Some(subject) = m.subject.as_deref().filter(|s| !s.trim().is_empty()) {
                 groups

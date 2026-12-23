@@ -255,7 +255,7 @@ impl<'a> Graph<'a> {
         let supports: BTreeSet<&str> = self
             .sources(&unit.id, EdgeKind::Supports)
             .filter(|(_, s)| s.kind == UnitKind::Finding && self.is_admissible(s))
-            .filter(|(_, s)| self.evidence(s).0 != EvidenceLevel::Disputed)
+            .filter(|(_, s)| self.evidence(s).0 != EvidenceLevel::Disputed && self.replacement(s).is_none())
             .map(|(_, s)| s.id.as_str())
             .collect();
         t.supporting_findings = supports.len();
@@ -283,6 +283,17 @@ impl<'a> Graph<'a> {
         (status, evidence, t)
     }
 
+    /// A newer finding or question that takes this one's place. Only its author
+    /// or someone this node trusts can say so: otherwise anyone could bury a
+    /// result they dislike by publishing "a newer one".
+    fn replacement(&self, unit: &Unit) -> Option<&'a Unit> {
+        self.sources(&unit.id, EdgeKind::Supersedes)
+            .find(|(edge, _)| {
+                edge.author_key == unit.author_key || self.trusted.is_some_and(|t| t.contains(&edge.author_key))
+            })
+            .map(|(_, s)| s)
+    }
+
     pub fn derive(&self, id: &str) -> Option<Derived> {
         let unit = *self.units.get(id)?;
         if unit.kind == UnitKind::Explanation {
@@ -298,9 +309,15 @@ impl<'a> Graph<'a> {
             }
             return Some(Derived { status, evidence, trust });
         }
-        let (evidence, trust) = self.evidence(unit);
+        let (evidence, mut trust) = self.evidence(unit);
+        let replacement = matches!(unit.kind, UnitKind::Finding | UnitKind::Problem)
+            .then(|| self.replacement(unit))
+            .flatten();
         let status = if !unit.is_live() {
             UnitStatus::Retracted
+        } else if let Some(s) = replacement {
+            trust.reasons.insert(0, format!("superseded by: {}", s.title));
+            UnitStatus::Superseded
         } else {
             match unit.kind {
                 UnitKind::Problem

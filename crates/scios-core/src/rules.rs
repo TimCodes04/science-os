@@ -430,6 +430,14 @@ fn check_content(id: &str, kind: UnitKind, c: &UnitContent, errors: &mut Vec<Rul
         }
         (None, false) => {}
     }
+    if let Some(q) = &c.asks {
+        if kind != UnitKind::Problem {
+            fail(R1, "only problems carry `asks`.".to_string());
+        }
+        if q.metric.trim().is_empty() || q.subject.trim().is_empty() {
+            fail(R1, "`asks` needs a metric and a subject.".to_string());
+        }
+    }
     if (kind == UnitKind::Argument) == c.sections.is_empty() {
         fail(R1, "`sections` are required for arguments and only allowed there.".to_string());
     }

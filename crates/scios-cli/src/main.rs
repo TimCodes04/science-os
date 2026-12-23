@@ -202,7 +202,20 @@ enum Cmd {
         node: Node,
     },
 
-    /// Search and filter units
+    /// Search in your own words, or for a quantity: "critical temperature above 77 K"
+    Search {
+        text: String,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Where a question stands: values, rival answers, evidence for and against
+    Question { id: String },
+    /// Every question, latest activity first
+    Questions {
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// Filter units
     Query {
         search: Option<String>,
         #[arg(long, value_parser = kind)]
@@ -710,16 +723,28 @@ fn execute(cli: Cli) -> Res<ExitCode> {
             let Some(entry) = open()?.bibtex(&id)? else { return Err(format!("\"{id}\" not found").into()) };
             out.show(&entry, || entry.clone())
         }
+        Cmd::Search { text, limit } => {
+            let found = open()?.search(&text, limit)?;
+            out.show(&found, || show_search(&found))
+        }
+        Cmd::Question { id } => {
+            let Some(view) = open()?.question(&id)? else { return Err(format!("\"{id}\" not found").into()) };
+            out.show(&view, || show_question(&view))
+        }
+        Cmd::Questions { limit } => {
+            let all = open()?.list_questions(limit, 0)?;
+            out.show(&all, || lines(&all, show_question_line))
+        }
         Cmd::Brief { query, hops } => show_brief(&open()?.brief(Some(&query), None, hops)?, &out),
         Cmd::Source { id } => show_brief(&open()?.lookup_source(&id, 1)?, &out),
         Cmd::Dossier { domain } => {
             let d = open()?.dossier(&domain)?;
             out.show(&d, || {
                 format!(
-                    "{}: {} units\nsurviving:\n{}conjectures:\n{}findings: {}\nopen problems:\n{}",
+                    "{}: {} units\nexplanations:\n{}arguments:\n{}findings: {}\nopen problems:\n{}",
                     d.domain, d.total_units,
-                    lines(&d.surviving_explanations, |e| format!("  {}  {}", e.id, e.title)),
-                    lines(&d.active_conjectures, |e| format!("  {}  {}", e.id, e.title)),
+                    lines(&d.explanations, |e| format!("  {}  [{}]  {}", e.id, e.status.as_str(), e.title)),
+                    lines(&d.arguments, |a| format!("  {}  {}", a.id, a.title)),
                     d.findings.len(),
                     lines(&d.open_problems, |p| format!("  {}  {}", p.id, p.title)),
                 )
@@ -955,12 +980,53 @@ fn identity(store: &ScienceStore, action: IdCmd, out: &Out) -> Res<ExitCode> {
     }
 }
 
+fn show_question_line(q: &scios_store::QuestionBrief) -> String {
+    format!("{}  [{}]\n    {}\n    {}", q.question.title, q.standing.as_str(), q.summary.join(" "), q.question.id)
+}
+
+fn show_search(found: &scios_store::SearchResults) -> String {
+    let mut t = lines(&found.corrected, |c| format!("searched for \"{}\" instead of \"{}\"", c.to, c.from));
+    t += &lines(&found.unknown, |w| format!("nothing here mentions \"{w}\""));
+    if found.loose {
+        t += "nothing has all of these words, so these have some of them\n";
+    }
+    if !found.values.is_empty() {
+        t += "values:\n";
+        t += &lines(&found.values, |v| format!("  {}  [{}]  {}", format_measurement(&v.measurement), v.unit.evidence.as_str(), v.unit.title));
+    }
+    t += &lines(&found.questions, show_question_line);
+    if !found.others.is_empty() {
+        t += "in no question yet:\n";
+        t += &lines(&found.others, |u| format!("  {}  [{}]  {}", u.id, u.kind.as_str(), u.title));
+    }
+    if t.is_empty() { "nothing found".to_string() } else { t }
+}
+
+fn show_question(q: &QuestionView) -> String {
+    let mut t = format!("{}\n{}\n", q.question.title, q.summary.join(" "));
+    if let Some(v) = &q.values {
+        t += &format!("\nvalues ({}):\n", v.quantity.unit);
+        t += &lines(&v.rows, |r| {
+            format!("  {}  [{} · {}]  {}", format_measurement(&r.measurement), if r.repeats.is_some() { "rerun" } else { r.unit.status.as_str() }, r.unit.evidence.as_str(), r.unit.title)
+        });
+    }
+    for a in &q.answers {
+        t += &format!("\nanswer [{}]: {}\n  {}\n", a.unit.status.as_str(), a.unit.title, a.unit.id);
+        t += &lines(&a.supports, |s| format!("  for: {}", s.unit.title));
+        t += &lines(&a.objections, |o| format!("  against ({}): {}", if o.open { "open" } else { "answered" }, o.unit.title));
+        t += &lines(&a.unit.forbids, |f| format!("  would be wrong if: {f}"));
+    }
+    t += &lines(&q.arguments, |a| format!("\nargument: {}\n  {}", a.title, a.id));
+    t
+}
+
 fn show_brief(b: &TopicBrief, out: &Out) -> Res<ExitCode> {
     out.show(b, || {
         format!(
-            "{}: {} units\nexplanations:\n{}findings:\n{}open problems:\n{}",
+            "{}: {} units\nexplanations:\n{}arguments:\n{}findings:\n{}open problems:\n{}",
             b.label, b.total_units,
-            lines(&b.surviving_explanations.iter().chain(&b.active_conjectures).collect::<Vec<_>>(), |e| format!("  {}  [{} · {}]  {}", e.id, e.status.as_str(), e.evidence.as_str(), e.title)),
+            lines(&b.explanations, |e| format!("  {}  [{} · {}]  {}", e.id, e.status.as_str(), e.evidence.as_str(), e.title)),
+            lines(&b.arguments, |a| format!("  {}  {}", a.id, a.title)),
             lines(&b.findings, |f| format!("  {}  [{}]  {}", f.id, f.evidence.as_str(), f.title)),
             lines(&b.open_problems, |p| format!("  {}  {}", p.id, p.title)),
         )

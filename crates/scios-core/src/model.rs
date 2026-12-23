@@ -31,6 +31,7 @@ macro_rules! string_enum {
         }
     };
 }
+pub(crate) use string_enum;
 
 string_enum! {
     /// The unit primitives. `review` and `argument` carry the two things papers
@@ -229,6 +230,10 @@ pub struct Measurement {
     pub bound: Bound,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uncertainty: Option<f64>,
+    /// The downward error where it differs, as in `70 +12 −8`. `uncertainty` is
+    /// then the upward one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertainty_minus: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub systematic: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,6 +248,17 @@ pub struct Measurement {
     pub parameters: Vec<Parameter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conditions: Option<String>,
+}
+
+/// The quantity a question asks for. Measurements of it join the question by
+/// themselves, whoever publishes them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Quantity {
+    pub metric: String,
+    pub subject: String,
+    /// Unit to show values in.
+    pub unit: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,6 +369,10 @@ macro_rules! unit_content {
 
 unit_content! {
     tags: BTreeSet<String>,
+    /// Other names and wordings people look for.
+    also_called: BTreeSet<String>,
+    /// For problems: the quantity whose value would answer it.
+    asks: Option<Quantity>,
     scope: Option<String>,
     assumptions: Vec<String>,
     /// Observations that would prove an explanation wrong.

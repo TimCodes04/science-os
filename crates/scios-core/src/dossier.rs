@@ -85,8 +85,10 @@ pub struct DossierCrossLink {
 pub struct DomainDossier {
     pub domain: String,
     pub total_units: usize,
-    pub surviving_explanations: Vec<DossierExplanation>,
-    pub active_conjectures: Vec<DossierExplanation>,
+    /// Every explanation that hasn't been withdrawn, whatever its status:
+    /// contested ones are what a reader most needs to see.
+    pub explanations: Vec<DossierExplanation>,
+    pub arguments: Vec<DossierUnitRef>,
     pub findings: Vec<DossierFinding>,
     pub debates: Vec<DossierDebate>,
     pub open_problems: Vec<DossierUnitRef>,
@@ -102,8 +104,10 @@ pub struct TopicBrief {
     pub seed_ids: Vec<String>,
     pub total_units: usize,
     pub tags: Vec<String>,
-    pub surviving_explanations: Vec<DossierExplanation>,
-    pub active_conjectures: Vec<DossierExplanation>,
+    /// Every explanation that hasn't been withdrawn, whatever its status:
+    /// contested ones are what a reader most needs to see.
+    pub explanations: Vec<DossierExplanation>,
+    pub arguments: Vec<DossierUnitRef>,
     pub findings: Vec<DossierFinding>,
     pub debates: Vec<DossierDebate>,
     pub open_problems: Vec<DossierUnitRef>,
@@ -149,8 +153,8 @@ pub struct FrontierSnapshot {
 }
 
 struct SubgraphSections {
-    surviving_explanations: Vec<DossierExplanation>,
-    active_conjectures: Vec<DossierExplanation>,
+    explanations: Vec<DossierExplanation>,
+    arguments: Vec<DossierUnitRef>,
     findings: Vec<DossierFinding>,
     debates: Vec<DossierDebate>,
     open_problems: Vec<DossierUnitRef>,
@@ -167,6 +171,18 @@ fn make_unit_ref(u: &Unit, edge_kind: Option<EdgeKind>, rationale: Option<String
         domain: u.domain.clone(),
         edge_kind,
         rationale,
+    }
+}
+
+/// Order for listing rival answers: how they have fared, never how popular.
+pub(crate) fn standing(status: UnitStatus) -> u8 {
+    match status {
+        UnitStatus::Surviving => 0,
+        UnitStatus::Contested => 1,
+        UnitStatus::Active | UnitStatus::Resolved | UnitStatus::Conjecture => 2,
+        UnitStatus::Superseded => 3,
+        UnitStatus::Refuted => 4,
+        UnitStatus::Retracted => 5,
     }
 }
 
@@ -266,8 +282,8 @@ fn extract_sections(
     outgoing: &BTreeMap<&str, Vec<&Edge>>,
     allow_non_explanation_debates: bool,
 ) -> SubgraphSections {
-    let mut surviving_explanations = Vec::new();
-    let mut active_conjectures = Vec::new();
+    let mut explanations = Vec::new();
+    let mut arguments = Vec::new();
     let mut findings = Vec::new();
     let mut debates = Vec::new();
     let mut open_problems = Vec::new();
@@ -310,10 +326,8 @@ fn extract_sections(
                 sources: u.sources.clone(),
             };
 
-            if u.status == UnitStatus::Surviving {
-                surviving_explanations.push(exp);
-            } else if u.status == UnitStatus::Conjecture {
-                active_conjectures.push(exp);
+            if u.is_live() {
+                explanations.push(exp);
             }
 
             if let Some(debate) = collect_debate(u, unit_map, incoming, true) {
@@ -378,6 +392,8 @@ fn extract_sections(
                     debates.push(debate);
                 }
             }
+        } else if u.kind == UnitKind::Argument && u.is_live() {
+            arguments.push(make_unit_ref(u, None, None));
         } else if u.kind == UnitKind::Problem && u.status == UnitStatus::Active {
             open_problems.push(make_unit_ref(u, None, Some(u.body.clone())));
             if allow_non_explanation_debates {
@@ -392,9 +408,10 @@ fn extract_sections(
         }
     }
 
+    explanations.sort_by_key(|e| standing(e.status));
     SubgraphSections {
-        surviving_explanations,
-        active_conjectures,
+        explanations,
+        arguments,
         findings,
         debates,
         open_problems,
@@ -497,8 +514,8 @@ pub fn build_domain_dossier(snapshot: &GraphSnapshot, domain: &str) -> DomainDos
     DomainDossier {
         domain: target_domain.to_string(),
         total_units: domain_units.len(),
-        surviving_explanations: sections.surviving_explanations,
-        active_conjectures: sections.active_conjectures,
+        explanations: sections.explanations,
+        arguments: sections.arguments,
         findings: sections.findings,
         debates: sections.debates,
         open_problems: sections.open_problems,
@@ -649,8 +666,8 @@ pub fn build_topic_brief(
         seed_ids: seed_ids.to_vec(),
         total_units: subgraph.units.len(),
         tags,
-        surviving_explanations: sections.surviving_explanations,
-        active_conjectures: sections.active_conjectures,
+        explanations: sections.explanations,
+        arguments: sections.arguments,
         findings: sections.findings,
         debates: sections.debates,
         open_problems: sections.open_problems,

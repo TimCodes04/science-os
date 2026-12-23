@@ -53,6 +53,12 @@ const UNITS: &[(&str, f64, Dimension, bool)] = &[
     ("G", 1e-4, [0, 1, -2, -1, 0, 0, 0], true),
     ("Å", 1e-10, [1, 0, 0, 0, 0, 0, 0], false),
     ("angstrom", 1e-10, [1, 0, 0, 0, 0, 0, 0], false),
+    ("pc", 3.085_677_581_491_367e16, [1, 0, 0, 0, 0, 0, 0], true),
+    ("au", 1.495_978_707e11, [1, 0, 0, 0, 0, 0, 0], false),
+    ("yr", 31_557_600.0, [0, 0, 1, 0, 0, 0, 0], true),
+    ("erg", 1e-7, [2, 1, -2, 0, 0, 0, 0], false),
+    ("Jy", 1e-26, [0, 1, -2, 0, 0, 0, 0], true),
+    ("sr", 1.0, NONE, false),
     ("min", 60.0, [0, 0, 1, 0, 0, 0, 0], false),
     ("h", 3600.0, [0, 0, 1, 0, 0, 0, 0], false),
     ("d", 86_400.0, [0, 0, 1, 0, 0, 0, 0], false),
@@ -173,15 +179,58 @@ pub struct Comparison {
 
 struct Si {
     value: f64,
-    sigma: Option<f64>,
+    /// Upward and downward error.
+    plus: Option<f64>,
+    minus: Option<f64>,
+}
+
+impl Si {
+    /// The error on the side facing `other`.
+    fn towards(&self, other: f64) -> Option<f64> {
+        if other >= self.value { self.plus } else { self.minus }
+    }
+}
+
+/// Total error upwards and downwards, in the measurement's own unit.
+pub fn total_errors(m: &Measurement) -> (Option<f64>, Option<f64>) {
+    let total = |statistical: Option<f64>| match (statistical, m.systematic) {
+        (None, None) => None,
+        (a, b) => Some(a.unwrap_or(0.0).hypot(b.unwrap_or(0.0))),
+    };
+    (total(m.uncertainty), total(m.uncertainty_minus.or(m.uncertainty)))
 }
 
 fn to_si(m: &Measurement, unit: &ParsedUnit) -> Si {
-    let sigma = match (m.uncertainty, m.systematic) {
-        (None, None) => None,
-        (a, b) => Some(a.unwrap_or(0.0).hypot(b.unwrap_or(0.0)) * unit.scale),
-    };
-    Si { value: m.value * unit.scale + unit.offset, sigma }
+    let (plus, minus) = total_errors(m);
+    Si {
+        value: m.value * unit.scale + unit.offset,
+        plus: plus.map(|e| e * unit.scale),
+        minus: minus.map(|e| e * unit.scale),
+    }
+}
+
+/// The scale a unit is stored on: its SI dimension, or its own name when it is
+/// specific to a field. Values on different scales are never compared.
+pub fn scale_of(unit: &str) -> (String, ParsedUnit) {
+    match parse_unit(unit) {
+        Some(u) => (u.dimension.map(|d| d.to_string()).join(","), u),
+        None => (unit.trim().to_string(), ParsedUnit { scale: 1.0, offset: 0.0, dimension: NONE }),
+    }
+}
+
+/// Value, upward and downward error of `m` in another unit of the same kind.
+pub fn in_unit(m: &Measurement, unit: &str) -> Option<(f64, Option<f64>, Option<f64>)> {
+    let ((from_scale, from), (to_scale, to)) = (scale_of(&m.unit), scale_of(unit));
+    if from_scale != to_scale {
+        return None;
+    }
+    let (plus, minus) = total_errors(m);
+    if from == to {
+        return Some((m.value, plus, minus));
+    }
+    let factor = from.scale / to.scale;
+    let value = (m.value * from.scale + from.offset - to.offset) / to.scale;
+    Some((value, plus.map(|e| e * factor), minus.map(|e| e * factor)))
 }
 
 fn parameters_compatible(a: &Measurement, b: &Measurement) -> bool {
@@ -249,7 +298,7 @@ fn compare_points(x: &Si, y: &Si) -> Comparison {
             detail: "values are equal".to_string(),
         };
     }
-    let combined = match (x.sigma, y.sigma) {
+    let combined = match (x.towards(y.value), y.towards(x.value)) {
         (Some(a), Some(b)) => a.hypot(b),
         _ => 0.0,
     };
@@ -296,7 +345,7 @@ fn compare_point_to_limit(point: &Si, limit: f64, bound: Bound) -> Comparison {
             detail: "the value is inside the limit".to_string(),
         };
     }
-    match point.sigma.filter(|s| *s > 0.0) {
+    match point.towards(limit).filter(|s| *s > 0.0) {
         Some(s) => Comparison {
             agreement: grade(excess / s),
             sigma: Some(excess / s),
@@ -330,6 +379,7 @@ pub fn measurement_error(m: &Measurement) -> Option<String> {
     }
     let named: BTreeMap<&str, Option<f64>> = [
         ("uncertainty", m.uncertainty),
+        ("uncertainty_minus", m.uncertainty_minus),
         ("systematic", m.systematic),
     ]
     .into();
@@ -337,6 +387,9 @@ pub fn measurement_error(m: &Measurement) -> Option<String> {
         if value.is_some_and(|v| v < 0.0) {
             return Some(format!("{name} of \"{}\" is negative", m.metric));
         }
+    }
+    if m.uncertainty_minus.is_some() && m.uncertainty.is_none() {
+        return Some(format!("\"{}\" has a downward error but no upward one", m.metric));
     }
     if m.confidence.is_some_and(|c| !(c > 0.0 && c < 1.0)) {
         return Some(format!("confidence of \"{}\" must be between 0 and 1", m.metric));

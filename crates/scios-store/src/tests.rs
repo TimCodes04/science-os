@@ -688,6 +688,18 @@ fn scale() {
             ops.push(edge(&slug, EdgeKind::Supports, &theory));
         }
         ok(&mut lab, "alice", ops);
+        // Each question gets 25 answers; the first also asks for a quantity
+        // with 10,000 published values.
+        let mut ops = Vec::new();
+        for q in 0..20 {
+            let slug = format!("q{batch}_{q}");
+            let asks = (batch + q == 0).then_some(("tc", "sample", "K"));
+            ops.push(question(&slug, &format!("How does effect {batch} {q} work?"), &[], asks));
+            for i in 0..25 {
+                ops.push(edge(&format!("t{batch}_{}", q * 25 + i), EdgeKind::Resolves, &slug));
+            }
+        }
+        ok(&mut lab, "alice", ops);
     }
     let time = |name: &str, f: &mut dyn FnMut()| {
         let t = Instant::now();
@@ -702,8 +714,233 @@ fn scale() {
     });
     time("frontier", &mut || drop(lab.frontier(12).unwrap()));
     time("search", &mut || drop(lab.query(&QueryFilter { search: Some("body theory".into()), ..Default::default() }).unwrap()));
+    for text in ["effect", "body of t3_3", "efect wrok", "tc above 400 K", "zebra"] {
+        time(&format!("search {text:?}"), &mut || drop(lab.search(text, 10).unwrap()));
+    }
+    time("suggest", &mut || drop(lab.suggest("eff", 8).unwrap()));
+    time("question", &mut || drop(lab.question("q3_3").unwrap()));
+    time("question with 10,000 values", &mut || drop(lab.question("q0_0").unwrap()));
+    time("list 30 questions", &mut || drop(lab.list_questions(30, 0).unwrap()));
     time("review queue", &mut || drop(lab.review_queue(None, 20).unwrap()));
     time("problems", &mut || drop(lab.problem_situations().unwrap()));
     time("verify with full replay", &mut || verified(&lab));
     time("rebuild", &mut || assert!(lab.rebuild().unwrap() > 0));
+}
+
+fn question(slug: &str, title: &str, names: &[&str], quantity: Option<(&str, &str, &str)>) -> DiffOp {
+    let mut c = UnitContent::new(title, "");
+    c.also_called = names.iter().map(|n| n.to_string()).collect();
+    c.asks = quantity.map(|(metric, subject, unit)| Quantity { metric: metric.into(), subject: subject.into(), unit: unit.into() });
+    DiffOp::add_unit(slug, UnitKind::Problem, c)
+}
+
+fn value(slug: &str, title: &str, metric: &str, subject: &str, value: f64, sigma: f64, unit: &str) -> DiffOp {
+    let mut c = UnitContent::new(title, "");
+    c.measurements = vec![Measurement {
+        metric: metric.into(),
+        value,
+        uncertainty: Some(sigma),
+        unit: unit.into(),
+        subject: Some(subject.into()),
+        ..Default::default()
+    }];
+    DiffOp::add_unit(slug, UnitKind::Finding, c)
+}
+
+fn percolation() -> Lab {
+    let mut lab = lab();
+    ok(&mut lab, "ana", vec![
+        question(
+            "q",
+            "At what density do random sites on a square lattice connect?",
+            &["connectivity transition", "p_c"],
+            Some(("site_percolation_threshold", "square lattice", "1")),
+        ),
+        unit(UnitKind::Explanation, "one-threshold"),
+        edge("one-threshold", EdgeKind::Resolves, "q"),
+        value("big", "Sampling by union-find", "site_percolation_threshold", "Square lattice", 0.5927, 0.001, "1"),
+        edge("big", EdgeKind::Supports, "one-threshold"),
+    ]);
+    ok(&mut lab, "ben", vec![
+        value("tiny", "Sampling a tiny grid", "p_c", "square lattice", 0.56, 0.002, "1"),
+        value("cube", "Sampling a cube", "site_percolation_threshold", "cubic lattice", 0.3116, 0.001, "1"),
+    ]);
+    lab
+}
+
+fn first_question(lab: &Lab, text: &str) -> Option<String> {
+    let found = lab.search(text, 10).unwrap();
+    found.questions.first().map(|q| slug_of(&q.question.id).to_string())
+}
+
+#[test]
+fn search_finds_what_people_mean() {
+    let lab = percolation();
+    for text in [
+        "percolating",                                             // another form of the word
+        "percolation treshold",                                    // a typo
+        "connectivity transition",                                 // another name
+        "connectivity trans",                                      // still typing
+        "What is the percolation threshold of a square lattice?",  // a whole sentence
+        "site_percolation_threshold",                              // the name of the quantity
+        "0.5927",                                                  // a value
+        "union-find",                                              // something only its evidence mentions
+    ] {
+        assert_eq!(first_question(&lab, text).as_deref(), Some("q"), "{text}");
+    }
+    let typo = lab.search("treshold", 10).unwrap();
+    assert_eq!(typo.corrected, [Correction { from: "treshold".into(), to: "threshold".into() }]);
+    // A real word isn't a typo of another one.
+    assert!(lab.search("lattice size", 10).unwrap().corrected.is_empty());
+    let odd = lab.search("percolation zebra", 10).unwrap();
+    assert_eq!(odd.unknown, ["zebra"]);
+    assert!(!odd.questions.is_empty());
+    for nothing in ["zebra", "", "???", "\" OR 1", "NEAR(", "*"] {
+        let found = lab.search(nothing, 10).unwrap();
+        assert!(found.questions.is_empty() && found.others.is_empty(), "{nothing}");
+        lab.suggest(nothing, 5).unwrap();
+        lab.query(&QueryFilter { search: Some(nothing.into()), ..Default::default() }).unwrap();
+    }
+    assert_eq!(lab.suggest("squ", 5).unwrap()[0].kind, UnitKind::Problem);
+}
+
+#[test]
+fn abbreviations_work_both_ways() {
+    let mut lab = lab();
+    let mut c = UnitContent::new("A fluctuation map", "Seen in the cosmic microwave background (CMB).");
+    c.tags = ["planck".to_string()].into();
+    ok(&mut lab, "ana", vec![
+        DiffOp::add_unit("map", UnitKind::Finding, c),
+        DiffOp::add_unit("short", UnitKind::Finding, UnitContent::new("CMB dipole", "")),
+        DiffOp::add_unit("long", UnitKind::Finding, UnitContent::new("Cosmic microwave background dipole", "")),
+    ]);
+    for text in ["CMB dipole", "cosmic microwave background dipole"] {
+        assert_eq!(lab.search(text, 10).unwrap().others.len(), 2, "{text}");
+    }
+}
+
+#[test]
+fn search_by_quantity_converts_units() {
+    let mut lab = lab();
+    ok(&mut lab, "ana", vec![
+        value("ybco", "YBCO", "critical_temperature", "YBCO", 92.0, 0.5, "K"),
+        value("mgb2", "MgB2", "critical_temperature", "MgB2", 39_000.0, 100.0, "mK"),
+        value("width", "Critical transition width at high temperature", "transition_width", "YBCO", 200.0, 1.0, "K"),
+        question("best", "How warm can a superconductor be?", &["Tc"], Some(("critical_temperature", "YBCO", "K"))),
+    ]);
+    let slugs = |text: &str| -> Vec<String> {
+        lab.search(text, 10).unwrap().values.iter().map(|v| slug_of(&v.unit.id).to_string()).collect()
+    };
+    assert_eq!(slugs("critical temperature above 77 K"), ["ybco"]);
+    assert_eq!(slugs("critical temperature below 0.05 kK"), ["mgb2"]);
+    assert_eq!(slugs("critical temperature between 30 and 100 K"), ["ybco", "mgb2"]);
+    assert_eq!(slugs("critical temperature MgB2 above 1 K"), ["mgb2"]);
+    // The question says Tc is another name for it.
+    assert_eq!(slugs("Tc above 77 K"), ["ybco"]);
+    assert!(slugs("critical temperature above 77 s").is_empty());
+    assert!(slugs("critical temperature above 77 K, reproduced").is_empty());
+}
+
+#[test]
+fn a_question_gathers_its_evidence() {
+    let mut lab = percolation();
+    let view = lab.question("q").unwrap().unwrap();
+    let values = view.values.as_ref().unwrap();
+    // `tiny` was published by someone who never linked it, under another name.
+    assert_eq!(values.rows.iter().map(|r| slug_of(&r.unit.id)).collect::<Vec<_>>(), ["tiny", "big"]);
+    assert_eq!(values.other_subjects, ["cubic lattice"]);
+    assert_eq!(view.standing, Standing::Competing);
+    assert!(view.summary[0].contains("2 values from 2 findings, between 0.56 and 0.5927"), "{:?}", view.summary);
+    assert!(view.summary[1].contains("14.6σ"), "{:?}", view.summary);
+    assert_eq!(view.answers[0].supports.len(), 1);
+
+    // Running it again gives the same number, not a third value.
+    ok(&mut lab, "chloe", vec![
+        value("rerun", "Again", "p_c", "square lattice", 0.5927, 0.001, "1"),
+        DiffOp::AddEdge {
+            id: None, source_id: "rerun".into(), target_id: "big".into(), kind: EdgeKind::Replicates,
+            rationale: "same code".into(), outcome: None,
+        },
+    ]);
+    let again = lab.question("q").unwrap().unwrap();
+    assert_eq!(again.values.as_ref().unwrap().rows.len(), 3);
+    assert_eq!(again.summary, view.summary);
+
+    // A contested answer stays visible, with what speaks against it.
+    ok(&mut lab, "ben", vec![edge("tiny", EdgeKind::Challenges, "one-threshold")]);
+    let view = lab.question("q").unwrap().unwrap();
+    assert_eq!(view.answers[0].unit.status, UnitStatus::Contested);
+    assert!(view.answers[0].objections[0].open);
+    let brief = lab.brief(Some("lattice"), None, 1).unwrap();
+    assert_eq!(brief.explanations.iter().map(|e| e.status).collect::<Vec<_>>(), [UnitStatus::Contested]);
+}
+
+#[test]
+fn a_newer_result_replaces_an_older_one_only_for_its_author() {
+    let mut lab = percolation();
+    ok(&mut lab, "mallory", vec![
+        value("rival", "Newer!", "p_c", "square lattice", 0.7, 0.001, "1"),
+        edge("rival", EdgeKind::Supersedes, "big"),
+    ]);
+    assert_eq!(get(&lab, "big").status, UnitStatus::Active);
+    assert_eq!(get(&lab, "one-threshold").status, UnitStatus::Surviving);
+    ok(&mut lab, "ana", vec![
+        value("bigger", "More samples", "p_c", "square lattice", 0.59274, 0.0001, "1"),
+        edge("bigger", EdgeKind::Supersedes, "big"),
+    ]);
+    assert_eq!(get(&lab, "big").status, UnitStatus::Superseded);
+    // Its support went with it.
+    assert_eq!(get(&lab, "one-threshold").status, UnitStatus::Conjecture);
+    let pairs = lab.conflicts().unwrap();
+    assert!(!pairs.is_empty() && pairs.iter().all(|c| c.unit_ids.iter().all(|id| slug_of(id) != "big")));
+    assert!(lab.verify_integrity().unwrap().ok);
+}
+
+#[test]
+fn the_same_question_is_merged_by_its_author_and_only_proposed_by_others() {
+    let mut lab = percolation();
+    ok(&mut lab, "chloe", vec![question("again", "Where is the critical point of site percolation?", &[], None)]);
+    ok(&mut lab, "ben", vec![
+        unit(UnitKind::Explanation, "other-answer"),
+        edge("other-answer", EdgeKind::Resolves, "again"),
+        edge("q", EdgeKind::Supersedes, "again"),
+    ]);
+    let view = lab.question("q").unwrap().unwrap();
+    assert_eq!((view.answers.len(), view.possible_duplicates.len()), (1, 1));
+    ok(&mut lab, "chloe", vec![edge("q", EdgeKind::Supersedes, "again")]);
+    for id in ["q", "again"] {
+        let view = lab.question(id).unwrap().unwrap();
+        assert_eq!(slug_of(&view.question.id), "q");
+        assert_eq!((view.answers.len(), view.merged.len(), view.possible_duplicates.len()), (2, 1, 0));
+    }
+    assert_eq!(first_question(&lab, "critical point").as_deref(), Some("q"));
+    assert_eq!(lab.list_questions(10, 0).unwrap().len(), 1);
+    // A circle must not hang.
+    ok(&mut lab, "ana", vec![edge("again", EdgeKind::Supersedes, "q")]);
+    lab.question("q").unwrap().unwrap();
+}
+
+#[test]
+fn uneven_errors_use_the_side_that_faces_the_other_value() {
+    let mut lab = lab();
+    let uneven = |slug: &str, plus: f64, minus: f64| {
+        let DiffOp::AddUnit { id, kind, mut content } = value(slug, slug, "h0", "universe", 70.0, plus, "km/s/Mpc") else { unreachable!() };
+        content.measurements[0].uncertainty_minus = Some(minus);
+        DiffOp::AddUnit { id, kind, content }
+    };
+    ok(&mut lab, "ana", vec![uneven("wide-down", 1.0, 20.0), uneven("wide-up", 20.0, 1.0)]);
+    ok(&mut lab, "ben", vec![value("low", "low", "h0", "universe", 60.0, 0.1, "km/s/Mpc")]);
+    let pairs = lab.conflicts().unwrap();
+    assert_eq!(pairs.len(), 1);
+    assert!(pairs[0].unit_ids.iter().any(|id| slug_of(id) == "wide-up"));
+}
+
+#[test]
+fn an_index_from_another_version_is_rebuilt() {
+    let mut lab = percolation();
+    lab.conn.execute_batch("DROP TABLE units_fts; CREATE TABLE units_fts (old); PRAGMA user_version = 0;").unwrap();
+    let root = lab.root().to_path_buf();
+    lab.store = ScienceStore::open(&root).unwrap();
+    assert_eq!(first_question(&lab, "percolating").as_deref(), Some("q"));
+    assert!(lab.verify_integrity().unwrap().ok);
 }

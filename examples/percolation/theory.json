@@ -7,6 +7,8 @@
       "op": "add_unit", "id": "threshold-question", "kind": "problem", "domain": "percolation",
       "title": "At what density do random sites on a square lattice first connect end to end?",
       "body": "No closed-form answer is known for site percolation on the square lattice, so it has to be measured.",
+      "also_called": ["Site percolation threshold of the square lattice", "p_c", "critical density", "connectivity transition"],
+      "asks": { "metric": "site_percolation_threshold", "subject": "square lattice", "unit": "1" },
       "tags": ["percolation", "monte-carlo"]
     },
     {

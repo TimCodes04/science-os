@@ -16,7 +16,12 @@ use crate::index::{self, id_list, select_json, strings, units_by_id};
 use crate::{normalize_source, Result, ScienceStore, StoreError};
 
 const DEFAULT_LIMIT: usize = 100;
-const MAX_LIMIT: usize = 1000;
+pub(crate) const MAX_LIMIT: usize = 1000;
+
+/// Best match first. Questions and claims before the work around them: someone
+/// searching wants what is known, then who reviewed it.
+pub(crate) const RELEVANCE: &str = "bm25(units_fts, 8.0, 1.0, 2.0, 4.0, 1.0, 2.0, 3.0) * CASE u.kind
+    WHEN 'problem' THEN 1.5 WHEN 'explanation' THEN 1.2 WHEN 'argument' THEN 1.2 WHEN 'finding' THEN 1.0 ELSE 0.5 END, u.id";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -135,14 +140,6 @@ pub struct Contributor {
     pub recent_units: Vec<Unit>,
 }
 
-fn search_tokens(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .take(24)
-        .map(|t| format!("\"{t}\"*"))
-        .collect()
-}
-
 impl ScienceStore {
     pub(crate) fn count(&self, sql: &str) -> Result<usize> {
         Ok(self.conn.query_row(sql, [], |r| r.get::<_, i64>(0))? as usize)
@@ -177,7 +174,7 @@ impl ScienceStore {
         })
     }
 
-    fn edges_among(&self, units: &[Unit]) -> Result<Vec<Edge>> {
+    pub(crate) fn edges_among(&self, units: &[Unit]) -> Result<Vec<Edge>> {
         select_json(
             &self.conn,
             "SELECT data FROM edges WHERE source_id IN (SELECT value FROM json_each(?1))
@@ -202,13 +199,16 @@ impl ScienceStore {
     }
 
     pub fn query(&self, filter: &QueryFilter) -> Result<QueryResult> {
-        let tokens = search_tokens(filter.search.as_deref().unwrap_or(""));
-        if filter.search.as_deref().is_some_and(|s| !s.trim().is_empty()) && tokens.is_empty() {
-            return Ok(QueryResult::default());
-        }
-        let mut result = self.query_with(filter, &tokens.join(" AND "))?;
-        if result.total == 0 && tokens.len() > 1 {
-            result = self.query_with(filter, &tokens.join(" OR "))?;
+        let Some(text) = filter.search.as_deref().filter(|s| !s.trim().is_empty()) else {
+            let mut result = self.query_with(filter, "")?;
+            result.edges = self.edges_among(&result.units)?;
+            return Ok(result);
+        };
+        let terms = self.search_terms(text)?;
+        let Some(strict) = terms.all() else { return Ok(QueryResult::default()) };
+        let mut result = self.query_with(filter, &strict)?;
+        if result.total == 0 {
+            result = self.query_with(filter, &terms.any())?;
         }
         result.edges = self.edges_among(&result.units)?;
         Ok(result)
@@ -245,7 +245,7 @@ impl ScienceStore {
         let (from, order) = if fts.is_empty() {
             ("units u", "u.updated_at DESC, u.id")
         } else {
-            ("units_fts JOIN units u ON u.rid = units_fts.rowid", "bm25(units_fts, 8.0, 1.0, 2.0, 4.0, 1.0, 2.0), u.id")
+            ("units_fts JOIN units u ON u.rid = units_fts.rowid", RELEVANCE)
         };
         let filter_sql = if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
         let total: i64 = self.conn.query_row(

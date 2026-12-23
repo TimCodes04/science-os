@@ -24,6 +24,7 @@ ureq = { version = "2.12", features = ["json"] }
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 tempfile = "3"
+unicode-normalization = "0.1"
 scios-core = { path = "crates/scios-core" }
 scios-store = { path = "crates/scios-store" }
 scios-proto = { path = "crates/scios-proto" }

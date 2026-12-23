@@ -55,12 +55,35 @@ scios rerun <finding>
 
 Re-running the same code would repeat the same bug, so it is recorded but does not make a finding *reproduced*. That takes different work, published with `scios run --replicates <finding>`.
 
+## Ask a question
+
+Units and links are how knowledge is stored. Questions are how it is read.
+
+```bash
+scios search "what is the percolation threshold of a square lattice"
+```
+
+```bash
+scios search "critical temperature above 77 K, reproduced"
+```
+
+```bash
+scios question threshold-question
+```
+
+A question is a `problem` unit. If it says which quantity it asks for (`asks`: metric, subject and unit), every published measurement of that quantity joins it, even when its author never linked it. The answer you see is counted from the graph, never written by a model: the values and whether they agree, the rival explanations, and what speaks for and against each.
+
+- Search handles word forms, typos, half-typed words, Greek letters, and abbreviations that the texts themselves define. It tells you when it corrected a word or found no mention of one.
+- Other wordings of a question go in `also_called`. It has no notion of meaning beyond that: two words nobody connected stay unconnected.
+- If the same question was asked twice, `supersedes` merges them. Only the author of the replaced question or someone the node trusts can do that; from anyone else it shows as a proposal. The same goes for replacing an old result with a newer one.
+- The number of σ between two values assumes independent errors. Results that share data or calibration are closer than it says.
+
 ## Nobody sets a status
 
 Status and evidence are computed from the graph, and every unit shows the reasons.
 
 - **Evidence**: unreviewed, reviewed, reproduced, disputed or retracted.
-- **Explanations**: conjecture, surviving, contested or refuted. An explanation that doesn't say what would prove it wrong stays a conjecture.
+- **Explanations**: conjecture, surviving, contested, refuted or superseded. An explanation that doesn't say what would prove it wrong stays a conjecture.
 - Contradicting evidence is always accepted. Rules reject malformed contributions, not inconvenient ones.
 - Measurements of the same quantity and subject are compared automatically, across units and with their errors. Null results are limits with a confidence level, so "below 2 K" and "1.5 ± 0.1 K" don't conflict.
 - When a claim is challenged, edited or retracted, everything resting on it is flagged.

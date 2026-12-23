@@ -103,11 +103,15 @@ pub fn format_measurement(m: &Measurement) -> String {
         Bound::UpperLimit => "<",
         Bound::LowerLimit => ">",
     };
-    let errors: Vec<f64> = m.uncertainty.iter().chain(&m.systematic).copied().collect();
+    let errors: Vec<f64> = m.uncertainty.iter().chain(&m.uncertainty_minus).chain(&m.systematic).copied().collect();
     let (value, mut errors) = format_with_errors(m.value, &errors);
     let mut text = format!("{} {relation} {value}", m.metric.replace('_', " "));
     if m.uncertainty.is_some() {
-        text.push_str(&format!(" ± {}", errors.remove(0)));
+        let plus = errors.remove(0);
+        text.push_str(&match m.uncertainty_minus {
+            Some(_) => format!(" +{plus} −{}", errors.remove(0)),
+            None => format!(" ± {plus}"),
+        });
     }
     if m.systematic.is_some() {
         text.push_str(&format!(" ± {} (syst.)", errors.remove(0)));

@@ -5,9 +5,11 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use scios_core::argument::format_measurement;
+use scios_core::text::{abbreviations, fold, words};
 use scios_core::{
-    apply, parse_payload, references, slug_of, trusted_keys, Candidates, Changes, CommitPayload,
-    DiffOp, Edge, Graph, Profile, RuleViolation, Unit, INFLUENCE_RADIUS,
+    apply, normalize_name, parse_payload, quantity_names, references, scale_of, slug_of, trusted_keys, Candidates,
+    Changes, CommitPayload, DiffOp, Edge, Graph, Profile, RuleViolation, Unit, INFLUENCE_RADIUS,
 };
 use serde::de::DeserializeOwned;
 
@@ -85,11 +87,44 @@ CREATE TABLE IF NOT EXISTS vouches (
     PRIMARY KEY (from_key, to_key)
 );
 
-CREATE VIRTUAL TABLE IF NOT EXISTS units_fts USING fts5(title, body, domain, tags, scope, sources);
+-- Stemmed, so percolating finds percolation.
+CREATE VIRTUAL TABLE IF NOT EXISTS units_fts USING fts5(
+    title, body, domain, tags, scope, sources, quantities, tokenize = 'porter unicode61'
+);
+-- Every word as written, to complete and correct what people type.
+CREATE TABLE IF NOT EXISTS words (word TEXT PRIMARY KEY) WITHOUT ROWID;
+-- Abbreviations the texts themselves define.
+CREATE TABLE IF NOT EXISTS abbreviations (short TEXT NOT NULL, long TEXT NOT NULL, PRIMARY KEY (short, long)) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS quantities (
+    id INTEGER PRIMARY KEY,
+    unit_id TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    subject_text TEXT NOT NULL,
+    bound TEXT NOT NULL,
+    -- As published, and on the scale shared by every unit of its kind.
+    value REAL NOT NULL,
+    scale TEXT NOT NULL,
+    scaled REAL NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS quantities_unit ON quantities(unit_id);
+CREATE INDEX IF NOT EXISTS quantities_metric ON quantities(metric, subject);
+CREATE VIRTUAL TABLE IF NOT EXISTS quantities_fts USING fts5(metric, about, tokenize = 'porter unicode61');
+
+-- The names of the quantity each question asks for.
+CREATE TABLE IF NOT EXISTS asks (unit_id TEXT NOT NULL, metric TEXT NOT NULL, subject TEXT NOT NULL, PRIMARY KEY (metric, subject, unit_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS asks_unit ON asks(unit_id);
 ";
+
+/// Raise this when the schema, the text folding or the status rules change. An
+/// index with another version is thrown away and rebuilt from the commits.
+pub const INDEX_VERSION: i64 = 2;
 
 const DERIVED_TABLES: &[&str] = &[
     "units", "versions", "edges", "unit_tags", "unit_sources", "citations", "profiles", "vouches", "units_fts",
+    "words", "abbreviations", "quantities", "quantities_fts", "asks",
 ];
 
 pub fn json_column<T: DeserializeOwned>(row: &Row, index: usize) -> rusqlite::Result<T> {
@@ -222,6 +257,9 @@ fn index_text(conn: &Connection, unit: &Unit) -> Result<()> {
         "DELETE FROM unit_tags WHERE unit_id = ?1",
         "DELETE FROM unit_sources WHERE unit_id = ?1",
         "DELETE FROM citations WHERE argument_id = ?1",
+        "DELETE FROM quantities_fts WHERE rowid IN (SELECT id FROM quantities WHERE unit_id = ?1)",
+        "DELETE FROM quantities WHERE unit_id = ?1",
+        "DELETE FROM asks WHERE unit_id = ?1",
     ] {
         conn.prepare_cached(sql)?.execute([&unit.id])?;
     }
@@ -237,27 +275,95 @@ fn index_text(conn: &Connection, unit: &Unit) -> Result<()> {
         conn.prepare_cached("INSERT INTO citations (unit_id, argument_id) VALUES (?1, ?2)")?
             .execute([cited, &unit.id])?;
     }
-    let sources: Vec<String> = unit
-        .sources
+    let about = fold(&[&unit.title, unit.scope.as_deref().unwrap_or(""), &unit.domain].join(" "));
+    for m in &unit.measurements {
+        let subject = m.subject.as_deref().unwrap_or("");
+        let (scale, by) = scale_of(&m.unit);
+        conn.prepare_cached(
+            "INSERT INTO quantities (unit_id, metric, subject, subject_text, bound, value, scale, scaled, data)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )?
+        .execute(params![
+            unit.id,
+            normalize_name(&m.metric),
+            normalize_name(subject),
+            subject,
+            m.bound.as_str(),
+            m.value,
+            scale,
+            m.value * by.scale + by.offset,
+            serde_json::to_string(m)?,
+        ])?;
+        conn.prepare_cached("INSERT INTO quantities_fts (rowid, metric, about) VALUES (?1, ?2, ?3)")?.execute(params![
+            conn.last_insert_rowid(),
+            fold(&spaced(&m.metric)),
+            format!("{} {about}", fold(&spaced(subject))),
+        ])?;
+    }
+    if let Some(q) = &unit.asks {
+        for name in quantity_names(unit) {
+            conn.prepare_cached("INSERT OR IGNORE INTO asks (unit_id, metric, subject) VALUES (?1, ?2, ?3)")?
+                .execute(params![unit.id, name, normalize_name(&q.subject)])?;
+        }
+    }
+
+    let join = |parts: Vec<&str>| parts.join("\n");
+    let title = join(std::iter::once(unit.title.as_str()).chain(unit.also_called.iter().map(String::as_str)).collect());
+    let body = join(
+        std::iter::once(unit.body.as_str())
+            .chain(unit.sections.iter().flat_map(|s| [s.heading.as_str(), s.text.as_str()]))
+            .chain(unit.forbids.iter().chain(&unit.assumptions).map(String::as_str))
+            .collect(),
+    );
+    let sources = join(
+        unit.sources
+            .iter()
+            .flat_map(|s| [s.scheme.as_str(), s.id.as_str(), s.title.as_deref().unwrap_or(""), s.quote.as_deref().unwrap_or("")])
+            .chain(unit.credits.iter().map(|c| c.name.as_str()))
+            .collect(),
+    );
+    let mut quantities: Vec<String> = unit
+        .measurements
         .iter()
-        .flat_map(|s| [s.scheme.clone(), s.id.clone(), s.title.clone().unwrap_or_default()])
+        .flat_map(|m| {
+            // As shown and as entered, so both "67.40" and "67.4" are found.
+            let names = m.parameters.iter().map(|p| spaced(&p.name));
+            [format_measurement(m), m.value.to_string(), m.subject.clone().unwrap_or_default(), m.conditions.clone().unwrap_or_default()]
+                .into_iter()
+                .chain(names)
+        })
         .collect();
-    let tags: Vec<&str> = unit.tags.iter().map(String::as_str).collect();
-    let sections: Vec<&str> = unit.sections.iter().flat_map(|s| [s.heading.as_str(), s.text.as_str()]).collect();
+    quantities.extend(unit.asks.iter().flat_map(|q| [spaced(&q.metric), q.subject.clone()]));
+    let tags = join(unit.tags.iter().map(String::as_str).collect());
+    let columns = [
+        &title, &body, &unit.domain, &tags, unit.scope.as_deref().unwrap_or(""), &sources, &quantities.join("\n"),
+    ]
+    .map(fold);
+
+    for (short, long) in abbreviations(&body).into_iter().chain(abbreviations(&title)).chain(abbreviations(&sources)) {
+        conn.prepare_cached("INSERT OR IGNORE INTO abbreviations (short, long) VALUES (?1, ?2)")?.execute([short, long])?;
+    }
+    let vocabulary: BTreeSet<&str> = columns
+        .iter()
+        .flat_map(|c| words(c))
+        .filter(|w| w.len() >= 3 && !w.starts_with(|c: char| c.is_ascii_digit()))
+        .collect();
+    for word in vocabulary {
+        conn.prepare_cached("INSERT OR IGNORE INTO words (word) VALUES (?1)")?.execute([word])?;
+    }
     conn.prepare_cached("DELETE FROM units_fts WHERE rowid = ?1")?.execute([rid])?;
+    let [title, body, domain, tags, scope, sources, quantities] = columns;
     conn.prepare_cached(
-        "INSERT INTO units_fts (rowid, title, body, domain, tags, scope, sources) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO units_fts (rowid, title, body, domain, tags, scope, sources, quantities)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?
-    .execute(params![
-        rid,
-        unit.title,
-        format!("{}\n{}", unit.body, sections.join("\n")),
-        unit.domain,
-        tags.join(" "),
-        unit.scope.as_deref().unwrap_or(""),
-        sources.join(" "),
-    ])?;
+    .execute(params![rid, title, body, domain, tags, scope, sources, quantities])?;
     Ok(())
+}
+
+/// `critical_temperature` as words.
+fn spaced(name: &str) -> String {
+    name.replace('_', " ")
 }
 
 /// Which statuses a commit can have changed.

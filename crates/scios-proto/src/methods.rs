@@ -78,6 +78,20 @@ struct Limit {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Page {
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchParams {
+    text: String,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SourceParams {
     id: String,
     hops: Option<usize>,
@@ -157,6 +171,22 @@ pub fn dispatch(store: &mut ScienceStore, caller: Caller, method: &str, params: 
             reply(status)
         }
         "query_graph" => reply(store.query(&parse::<QueryFilter>(params)?)?),
+        "search" => {
+            let p: SearchParams = parse(params)?;
+            reply(store.search(&p.text, p.limit.unwrap_or(10).clamp(1, 50))?)
+        }
+        "suggest" => {
+            let p: SearchParams = parse(params)?;
+            reply(store.suggest(&p.text, p.limit.unwrap_or(8).clamp(1, 20))?)
+        }
+        "get_question" => {
+            let p: Id = parse(params)?;
+            reply(store.question(&p.id)?.ok_or_else(|| RpcError::not_found(&p.id))?)
+        }
+        "list_questions" => {
+            let p: Page = parse(params)?;
+            reply(store.list_questions(p.limit.unwrap_or(30), p.offset.unwrap_or(0))?)
+        }
         "get_unit" => {
             let p: Id = parse(params)?;
             reply(store.get_unit_detail(&p.id)?.ok_or_else(|| RpcError::not_found(&p.id))?)

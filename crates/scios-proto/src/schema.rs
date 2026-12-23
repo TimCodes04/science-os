@@ -34,6 +34,7 @@ fn content_properties() -> serde_json::Map<String, Value> {
             "value": number,
             "unit": text("Standard unit, e.g. K, mOhm*cm, m/s. Use 1 if dimensionless"),
             "uncertainty": { "type": "number", "description": "One standard deviation, statistical" },
+            "uncertainty_minus": { "type": "number", "description": "Downward error, only if it differs from the upward one, as in 70 +12 -8" },
             "systematic": { "type": "number", "description": "One standard deviation, systematic" },
             "bound": choices!(Bound),
             "confidence": { "type": "number", "description": "Confidence level of a limit, e.g. 0.95" },
@@ -48,6 +49,11 @@ fn content_properties() -> serde_json::Map<String, Value> {
         "body": string,
         "domain": string,
         "tags": list(string.clone()),
+        "also_called": list(text("Another name or wording people search for, e.g. H0")),
+        "asks": object(&["metric", "subject", "unit"], json!({
+            "metric": text("For problems: the quantity whose value would answer it. Measurements of it join the question by themselves"),
+            "subject": string, "unit": text("Unit to show values in")
+        })),
         "scope": text("Where the claim applies"),
         "assumptions": list(string.clone()),
         "forbids": list(text("An observation that would prove this explanation wrong")),
@@ -129,6 +135,9 @@ pub fn tools(signs_locally: bool) -> Value {
     let none = || object(&[], json!({}));
     let by_id = || object(&["id"], json!({ "id": text("Unit ID or unambiguous short name") }));
     let mut out = vec![
+        ("search", "Start here. Finds the questions a search bears on, with where each stands, and reported values in a range: \"critical temperature above 77 K, reproduced\".", object(&["text"], json!({ "text": string_schema(), "limit": limit(50) }))),
+        ("get_question", "Everything known about a question: measured values, rival answers, what speaks for and against each.", by_id()),
+        ("list_questions", "Questions, latest activity first.", object(&[], json!({ "limit": limit(100), "offset": { "type": "integer", "minimum": 0 } }))),
         ("query_graph", "Search and filter units. `total` says how many match beyond `limit`.", object(&[], json!({
             "kind": choices!(UnitKind), "status": choices!(UnitStatus), "evidence": choices!(EvidenceLevel),
             "domain": string_schema(), "tag": string_schema(), "author_key": string_schema(), "search": string_schema(),

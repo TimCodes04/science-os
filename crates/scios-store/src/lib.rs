@@ -23,9 +23,11 @@ use scios_core::{
 };
 
 mod index;
+mod search;
 mod views;
 
 pub use index::normalize_source;
+pub use search::*;
 pub use views::*;
 
 /// Largest file accepted as a blob. Larger data belongs in a data repository,
@@ -290,23 +292,44 @@ impl ScienceStore {
             return invalid(format!("this repository uses format {}, and this version reads {FORMAT_VERSION}", config.format));
         }
         let index_path = dir.join("index.sqlite");
-        let had_index = index_path.exists();
-        let conn = Self::open_index(&index_path)?;
+        let (conn, current) = Self::open_index(&index_path)?;
         let mut store = Self { root, dir, config, conn };
-        if !had_index && !list_hashed(&store.dir.join("commits"))?.is_empty() {
+        if !current && !list_hashed(&store.dir.join("commits"))?.is_empty() {
             store.rebuild()?;
         }
         Ok(store)
     }
 
-    fn open_index(path: &Path) -> Result<Connection> {
-        let conn = Connection::open(path)?;
+    /// Also says whether the index was already there in this version.
+    fn open_index(path: &Path) -> Result<(Connection, bool)> {
+        let mut conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(10))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.set_prepared_statement_cache_capacity(64);
-        conn.execute_batch(index::SCHEMA)?;
-        Ok(conn)
+        let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
+        if version(&conn)? == index::INDEX_VERSION {
+            return Ok((conn, true));
+        }
+        // Another process may be doing the same, so look again under the lock.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let found = version(&tx)?;
+        if found > index::INDEX_VERSION {
+            return invalid("the index was written by a newer version of science-os. Update this one");
+        }
+        let current = found == index::INDEX_VERSION;
+        if !current {
+            // Virtual tables first: dropping them drops the tables behind them.
+            for kind in ["sql LIKE 'CREATE VIRTUAL%'", "name NOT LIKE 'sqlite_%'"] {
+                for table in index::strings(&tx, &format!("SELECT name FROM sqlite_master WHERE type = 'table' AND {kind}"), [])? {
+                    tx.execute(&format!("DROP TABLE IF EXISTS \"{table}\""), [])?;
+                }
+            }
+            tx.execute_batch(index::SCHEMA)?;
+            tx.pragma_update(None, "user_version", index::INDEX_VERSION)?;
+        }
+        tx.commit()?;
+        Ok((conn, current))
     }
 
     pub fn open_or_init(root: impl AsRef<Path>) -> Result<Self> {
