@@ -308,39 +308,56 @@ pub fn prepare(
 /// Whether a payload says what its author asked for. When another machine
 /// prepared the payload, check this before signing it.
 pub fn matches_proposal(payload: &CommitPayload, proposal: &DiffProposal, key_id: &str) -> bool {
-    fn short(mut op: DiffOp) -> DiffOp {
-        let cut = |id: &mut String| *id = slug_of(id).to_string();
-        match &mut op {
-            DiffOp::AddUnit { id, content, .. } => {
-                *id = None;
-                content.sections.iter_mut().flat_map(|s| s.cites.iter_mut()).for_each(cut);
-            }
-            DiffOp::UpdateUnit { id, patch } => {
-                cut(id);
-                patch.sections.iter_mut().flatten().flat_map(|s| s.cites.iter_mut()).for_each(cut);
-            }
-            DiffOp::AddEdge { id, source_id, target_id, .. } => {
-                *id = None;
-                cut(source_id);
-                cut(target_id);
-            }
-            DiffOp::Retract { id, .. } | DiffOp::RemoveEdge { id } => cut(id),
-            DiffOp::SetProfile { .. } | DiffOp::Vouch { .. } | DiffOp::RevokeVouch { .. } => {}
-        }
-        op
-    }
-    let given_ids_kept = payload.operations.iter().zip(&proposal.operations).all(|(a, b)| match (a, b) {
-        (DiffOp::AddUnit { id: Some(a), .. }, DiffOp::AddUnit { id: Some(b), .. })
-        | (DiffOp::AddEdge { id: Some(a), .. }, DiffOp::AddEdge { id: Some(b), .. }) => slug_of(a) == slug_of(b),
-        _ => true,
-    });
     payload.format == FORMAT_VERSION
         && payload.author_key == key_id
         && payload.author == proposal.author
         && payload.author_kind == proposal.author_kind
         && payload.message == proposal.message
-        && given_ids_kept
-        && payload.operations.iter().cloned().map(short).eq(proposal.operations.iter().cloned().map(short))
+        && payload.operations.len() == proposal.operations.len()
+        && payload.operations.iter().zip(&proposal.operations).all(|(a, b)| same_operation(a.clone(), b.clone()))
+}
+
+/// The server may complete a short name, but a full ID has to come back as given.
+/// Otherwise it could point a review at another unit with the same short name.
+fn same_reference(completed: &str, given: &str) -> bool {
+    completed == given || (!given.contains('.') && slug_of(completed) == given)
+}
+
+fn same_operation(mut completed: DiffOp, mut given: DiffOp) -> bool {
+    /// Take out every ID, leaving the rest to be compared as a whole.
+    fn take_ids(op: &mut DiffOp) -> (Option<String>, Vec<String>) {
+        fn cites(sections: &mut [Section]) -> Vec<String> {
+            sections.iter_mut().flat_map(|s| std::mem::take(&mut s.cites)).collect()
+        }
+        match op {
+            DiffOp::AddUnit { id, content, .. } => (id.take(), cites(&mut content.sections)),
+            DiffOp::UpdateUnit { id, patch } => {
+                let mut ids = vec![std::mem::take(id)];
+                ids.extend(cites(patch.sections.as_deref_mut().unwrap_or_default()));
+                (None, ids)
+            }
+            DiffOp::AddEdge { id, source_id, target_id, .. } => {
+                (id.take(), vec![std::mem::take(source_id), std::mem::take(target_id)])
+            }
+            DiffOp::Retract { id, .. } | DiffOp::RemoveEdge { id } => (None, vec![std::mem::take(id)]),
+            DiffOp::SetProfile { .. } | DiffOp::Vouch { .. } | DiffOp::RevokeVouch { .. } => (None, Vec::new()),
+        }
+    }
+    let count = |op: &DiffOp| match op {
+        DiffOp::AddUnit { content, .. } => content.sections.iter().map(|s| s.cites.len()).collect(),
+        DiffOp::UpdateUnit { patch, .. } => patch.sections.iter().flatten().map(|s| s.cites.len()).collect(),
+        _ => Vec::new(),
+    };
+    if count(&completed) != count(&given) {
+        return false;
+    }
+    let (new_a, ids_a) = take_ids(&mut completed);
+    let (new_b, ids_b) = take_ids(&mut given);
+    completed == given
+        && ids_a.len() == ids_b.len()
+        && ids_a.iter().zip(&ids_b).all(|(a, b)| same_reference(a, b))
+        // An ID the author didn't choose is generated, so there is nothing to compare.
+        && new_b.is_none_or(|b| new_a.is_some_and(|a| same_reference(&a, &b)))
 }
 
 /// The effect of one commit.
@@ -741,6 +758,14 @@ mod tests {
         let mut extra = good.clone();
         extra.operations.push(DiffOp::RevokeVouch { key_id: "k9".into() });
         assert!(!matches_proposal(&extra, &proposal, "k1"));
+
+        // A full ID can't be swapped for another unit with the same short name.
+        let mut full = proposal.clone();
+        full.operations[1] = DiffOp::add_edge("x", EdgeKind::Supports, &bound_id("theory", "k2"), "why");
+        assert!(matches_proposal(&good, &full, "k1"));
+        let mut swapped = good.clone();
+        swapped.operations[1] = DiffOp::add_edge(&bound_id("x", "k1"), EdgeKind::Supports, &bound_id("theory", "k3"), "why");
+        assert!(!matches_proposal(&swapped, &full, "k1"));
         let mut edited = good.clone();
         if let DiffOp::AddUnit { content, .. } = &mut edited.operations[0] {
             content.body = "something else".into();

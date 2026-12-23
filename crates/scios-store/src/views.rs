@@ -7,7 +7,7 @@ use scios_core::{
     build_domain_dossier, build_frontier, build_topic_brief, compute_explanatory_stats, detect_conflicts,
     detect_problem_situations, epistemic_rules, parse_payload, render_argument, slug_of, ArgumentView, AuthorKind,
     CommitView, DomainDossier, Edge, EdgeKind, EvidenceLevel, ExplanatoryStats, FrontierSnapshot, GraphSnapshot,
-    MeasurementConflict, Origin, ProblemSituation, Profile, RuleDefinition, TagCount, TopicBrief, Unit, UnitKind,
+    MeasurementConflict, Origin, ProblemSituation, Profile, RuleDefinition, SignedCommit, TagCount, TopicBrief, Unit, UnitKind,
     UnitStatus,
 };
 use serde::{Deserialize, Serialize};
@@ -357,10 +357,29 @@ impl ScienceStore {
         )
     }
 
+    /// Commits are shown by their first characters, so accept those too.
+    pub(crate) fn full_commit_id(&self, id: &str) -> Result<Option<String>> {
+        if id.len() < 8 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(None);
+        }
+        let mut stmt = self.conn.prepare("SELECT id FROM commits WHERE id >= ?1 AND id < ?1 || 'g' LIMIT 2")?;
+        let mut found = stmt.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(if found.len() == 1 { found.pop() } else { None })
+    }
+
     pub fn get_commit(&self, id: &str) -> Result<Option<CommitView>> {
+        let Some(id) = self.full_commit_id(id)? else { return Ok(None) };
         Ok(self
             .commit_views("SELECT id, payload, signature, received_at, not_applied FROM commits WHERE id = ?1", [id])?
             .pop())
+    }
+
+    /// The exact signed text, so anyone can check it without trusting this node.
+    pub fn get_signed_commit(&self, id: &str) -> Result<Option<SignedCommit>> {
+        let Some(id) = self.full_commit_id(id)? else { return Ok(None) };
+        Ok(Some(self.conn.query_row("SELECT id, payload, signature FROM commits WHERE id = ?1", [id], |r| {
+            Ok(SignedCommit { id: r.get(0)?, payload: r.get(1)?, signature: index::json_column(r, 2)? })
+        })?))
     }
 
     pub fn problem_situations(&self) -> Result<Vec<ProblemSituation>> {
@@ -483,8 +502,8 @@ impl ScienceStore {
         let mut stmt = self.conn.prepare_cached(
             "SELECT u.data, (
                 SELECT count(DISTINCT x) FROM (
-                    SELECT source_id AS x FROM edges WHERE target_id = u.id AND kind IN ('depends_on', 'replicates')
-                    UNION ALL SELECT target_id FROM edges WHERE source_id = u.id AND kind IN ('supports', 'challenges', 'resolves')
+                    SELECT source_id AS x FROM edges WHERE target_id = u.id AND kind = 'depends_on'
+                    UNION ALL SELECT target_id FROM edges WHERE source_id = u.id AND kind IN ('supports', 'challenges', 'produced')
                     UNION ALL SELECT argument_id FROM citations WHERE unit_id = u.id
                 )) AS n
              FROM units u

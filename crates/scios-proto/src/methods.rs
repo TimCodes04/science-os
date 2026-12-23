@@ -148,7 +148,14 @@ pub fn is_costly(method: &str) -> bool {
 
 pub fn dispatch(store: &mut ScienceStore, caller: Caller, method: &str, params: Value) -> Result<Value> {
     match method {
-        "health" => reply(store.status()?),
+        "health" => {
+            let mut status = store.status()?;
+            if !caller.is_local() {
+                // Where the files live is nobody else's business.
+                status.root.clear();
+            }
+            reply(status)
+        }
         "query_graph" => reply(store.query(&parse::<QueryFilter>(params)?)?),
         "get_unit" => {
             let p: Id = parse(params)?;
@@ -211,6 +218,10 @@ pub fn dispatch(store: &mut ScienceStore, caller: Caller, method: &str, params: 
         "get_commit" => {
             let p: Id = parse(params)?;
             reply(store.get_commit(&p.id)?.ok_or_else(|| RpcError::not_found(&p.id))?)
+        }
+        "get_signed_commit" => {
+            let p: Id = parse(params)?;
+            reply(store.get_signed_commit(&p.id)?.ok_or_else(|| RpcError::not_found(&p.id))?)
         }
         "get_receipt" => reply(store.receipt(&parse::<Id>(params)?.id)?),
         "verify_integrity" => reply(store.verify_integrity()?),

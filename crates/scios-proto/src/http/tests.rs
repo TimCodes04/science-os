@@ -149,7 +149,8 @@ fn malformed_requests_do_not_hurt() {
     ] {
         n.raw(bad);
     }
-    assert!(n.get("/health").0.contains("200 OK"));
+    let (head, status) = n.get("/health");
+    assert!(head.contains("200 OK") && status.contains(r#""root":"""#), "the server's folder must not be shown: {status}");
 }
 
 #[test]

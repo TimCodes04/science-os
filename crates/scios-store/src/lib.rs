@@ -812,11 +812,12 @@ impl ScienceStore {
 
     /// This node's signed statement of when it first held a commit.
     pub fn receipt(&self, commit_id: &str) -> Result<Receipt> {
+        let commit_id = &self
+            .full_commit_id(commit_id)?
+            .ok_or_else(|| StoreError::Invalid(format!("unknown commit {commit_id}")))?;
         let received_at: String = self
             .conn
-            .query_row("SELECT received_at FROM commits WHERE id = ?1", [commit_id], |r| r.get(0))
-            .optional()?
-            .ok_or_else(|| StoreError::Invalid(format!("unknown commit {commit_id}")))?;
+            .query_row("SELECT received_at FROM commits WHERE id = ?1", [commit_id], |r| r.get(0))?;
         let node = self.ensure_identity(NODE_KEY, AuthorKind::System)?;
         let signature = sign_digest(&receipt_digest(commit_id, &received_at), &node.keypair).map_err(StoreError::Crypto)?;
         Ok(Receipt { commit_id: commit_id.to_string(), received_at, signature })
